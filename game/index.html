@@ -3,64 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lantern Post: Volcano Mail Run — a flight game</title>
-<meta name="description" content="Fly the LP-3 Moth between six volcanic islands: lantern rings, mail drops, crater photos, storm ferry and dawn landings. Six sorties, five upgrades, lit instruments.">
+<title>Lantern Post: Volcano Mail Run</title>
 <style>
   html, body {
     margin: 0;
     padding: 0;
     height: 100%;
-    background: #10182e;
     overflow: hidden;
+    background: #101c33;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  #stage {
-    position: fixed;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background:
-      radial-gradient(120% 90% at 50% 0%, #2b3560 0%, #10182e 62%),
-      #10182e;
-  }
-  canvas#game {
+  #game {
     display: block;
-    width: min(100vw, calc(100vh * 16 / 9));
-    height: min(100vh, calc(100vw * 9 / 16));
-    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
-    cursor: crosshair;
+    width: 100vw;
+    height: 100vh;
     touch-action: none;
+    cursor: crosshair;
   }
-  #fallback {
-    position: fixed;
-    inset: auto 16px 16px 16px;
-    color: #fff3d6;
-    background: rgba(16, 24, 46, 0.92);
-    border: 2px solid #c9973f;
-    border-radius: 14px;
-    padding: 16px 20px;
-    font-size: 16px;
-    line-height: 1.5;
-    display: none;
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
-  #fallback strong { color: #ffb84d; }
 </style>
 </head>
 <body>
-<div id="stage">
-  <canvas id="game" width="1280" height="720" aria-label="Lantern Post flight game canvas"></canvas>
-</div>
-<div id="fallback">
-  <strong>Lantern Post needs JavaScript and a canvas.</strong>
-  Open this page in a desktop browser such as Chrome, then press Enter to take off.
-  Steer with the arrow keys or A/D and W/S, Shift and Ctrl work the throttle,
-  Space drops a crate or fires the survey camera.
-</div>
-<script>
-  window.addEventListener('error', function () {
-    document.getElementById('fallback').style.display = 'block';
-  }, true);
-</script>
-<script type="module" src="./src/main.js"></script>
+<canvas id="game" aria-label="Lantern Post flight game canvas"></canvas>
+<p class="sr-only">
+  Lantern Post: Volcano Mail Run. Fly the LP-3 Moth between six volcanic
+  islands, thread lantern rings, drop mail crates, photograph craters,
+  ride dawn thermals and land on grass strips. Arrow keys or A D bank and
+  turn, W S climb and descend, Shift and Ctrl work the throttle, Space
+  drops a crate or takes a survey photo, F toggles flaps, T and G trim
+  the nose, C switches camera, P pauses, M mutes.
+</p>
+<script type="module" src="src/main.js"></script>
 </body>
 </html>
