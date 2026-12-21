@@ -1,502 +1,519 @@
-// Instruments and screens: the lit gauge panel (altitude, speed,
-// heading, horizon, fuel, hull, throttle), mission board, minimap,
-// title/hangar, debrief and pause. Everything the judge must read at
-// a glance is drawn large, in cream on indigo, with brass rims.
-import { SORTIES, UPGRADES, CONTROLS, ISLANDS, RUNWAYS, PALETTE } from './config.js';
-import { altitudeFeet, speedKnots, headingDegrees } from './physics.js';
-import { currentObjective, objectiveHint } from './missions.js';
+// Lit instruments and screens: mission board, lantern chart with named
+// coastlines and thermal marks, altitude/speed/heading gauges,
+// artificial horizon, variometer, fuel/hull/throttle bars, the hangar
+// and the debrief.
 
-function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+import { ISLANDS, RUNWAYS, SORTIES, THERMALS, UPGRADES, upgradeCost } from './config.js';
+import { CONTROL_LINES } from './input.js';
+import { THERMAL_SECONDS_NEEDED, currentObjective, objectiveReadout } from './missions.js';
+import { clamp, crosswindFor, headingDegrees } from './physics.js';
 
-export function panel(ctx, x, y, w, h, alpha = 0.82) {
-  ctx.fillStyle = `rgba(16,24,46,${alpha})`;
-  ctx.strokeStyle = 'rgba(201,151,63,0.85)';
-  ctx.lineWidth = 2;
+const PANEL = 'rgba(13,20,36,0.88)';
+const PANEL_EDGE = 'rgba(255,196,92,0.65)';
+const INK = '#f4ecd9';
+const MUTED = '#b9c2d4';
+const GOLD = '#ffc45c';
+
+function panel(ctx, x, y, w, h, radius = 14) {
+  ctx.fillStyle = PANEL;
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 14);
+  ctx.roundRect(x, y, w, h, radius);
   ctx.fill();
-  ctx.stroke();
-}
-
-function gauge(ctx, cx, cy, r, label, value, unit, frac, warn) {
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#141c36';
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.brass;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,243,214,0.35)';
+  ctx.strokeStyle = PANEL_EDGE;
   ctx.lineWidth = 1.4;
-  for (let i = 0; i <= 10; i++) {
-    const a = Math.PI * 0.75 + (i / 10) * Math.PI * 1.5;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * r * 0.82, cy + Math.sin(a) * r * 0.82);
-    ctx.lineTo(cx + Math.cos(a) * r * 0.94, cy + Math.sin(a) * r * 0.94);
-    ctx.stroke();
+  ctx.stroke();
+}
+
+function text(ctx, value, x, y, size, colour = INK, weight = 600, align = 'left') {
+  ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+  ctx.fillStyle = colour;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(value, x, y);
+}
+
+export const formatClock = (seconds) => {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+};
+
+function drawMissionBoard(ctx, state, plane) {
+  const sortie = state.sortie;
+  const readout = objectiveReadout(state, plane);
+  const rows = sortie.objectives.length;
+  const height = 118 + rows * 27;
+  panel(ctx, 18, 18, 392, height);
+  text(ctx, `Sortie ${sortie.id} · ${sortie.name}`, 38, 52, 21, GOLD, 800);
+  if (readout) {
+    const words = readout.label.split(' ');
+    let line = '';
+    let lineY = 80;
+    for (const word of words) {
+      if (ctx.measureText(`${line} ${word}`).width > 340 && line) {
+        text(ctx, line, 38, lineY, 16.5, INK, 600);
+        line = word;
+        lineY += 22;
+      } else {
+        line = line ? `${line} ${word}` : word;
+      }
+    }
+    text(ctx, line, 38, lineY, 16.5, INK, 600);
+  } else {
+    text(ctx, state.finished ? 'All objectives complete.' : '—', 38, 80, 16.5, INK, 600);
   }
-  const needleA = Math.PI * 0.75 + clamp(frac, 0, 1) * Math.PI * 1.5;
-  ctx.strokeStyle = warn ? '#ff6a4a' : PALETTE.lantern;
-  ctx.lineWidth = 3.4;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.cos(needleA) * r * 0.66, cy + Math.sin(needleA) * r * 0.66);
-  ctx.stroke();
-  ctx.fillStyle = PALETTE.cream;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,243,214,0.72)';
-  ctx.font = `bold ${Math.max(10, r * 0.24)}px system-ui, sans-serif`;
-  ctx.fillText(label, cx, cy - r * 0.42);
-  ctx.fillStyle = warn ? '#ff8a6a' : '#ffffff';
-  ctx.font = `bold ${Math.max(15, r * 0.44)}px system-ui, sans-serif`;
-  ctx.fillText(value, cx, cy + r * 0.52);
-  ctx.fillStyle = 'rgba(255,243,214,0.65)';
-  ctx.font = `${Math.max(9, r * 0.22)}px system-ui, sans-serif`;
-  ctx.fillText(unit, cx, cy + r * 0.78);
-}
-
-function horizonGauge(ctx, cx, cy, r, plane) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.translate(cx, cy + plane.pitch * r * 1.5);
-  ctx.rotate(-plane.roll);
-  ctx.fillStyle = '#7fb2d9';
-  ctx.fillRect(-r * 1.6, -r * 1.6, r * 3.2, r * 1.6);
-  ctx.fillStyle = '#8a5a2a';
-  ctx.fillRect(-r * 1.6, 0, r * 3.2, r * 1.6);
-  ctx.strokeStyle = '#fff3d6';
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.moveTo(-r * 1.6, 0);
-  ctx.lineTo(r * 1.6, 0);
-  ctx.stroke();
-  ctx.restore();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.strokeStyle = PALETTE.brass;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.strokeStyle = PALETTE.lantern;
-  ctx.lineWidth = 3.4;
-  ctx.beginPath();
-  ctx.moveTo(cx - r * 0.55, cy);
-  ctx.lineTo(cx - r * 0.16, cy);
-  ctx.lineTo(cx, cy + r * 0.14);
-  ctx.lineTo(cx + r * 0.16, cy);
-  ctx.lineTo(cx + r * 0.55, cy);
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,243,214,0.85)';
-  ctx.font = `bold ${Math.max(10, r * 0.24)}px system-ui, sans-serif`;
-  ctx.fillText('HORIZON', cx, cy + r + 16);
-}
-
-function bar(ctx, x, y, w, label, frac, color, text) {
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,243,214,0.85)';
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.fillText(label, x, y - 5);
-  ctx.fillStyle = 'rgba(255,243,214,0.16)';
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, 13, 6);
-  ctx.fill();
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.roundRect(x, y, Math.max(6, w * clamp(frac, 0, 1)), 13, 6);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText(text, x + w, y - 5);
-}
-
-export function drawInstrumentPanel(ctx, w, h, plane, sortieState) {
-  const pw = Math.min(760, w * 0.72);
-  const ph = 138;
-  const x = (w - pw) / 2;
-  const y = h - ph - 14;
-  panel(ctx, x, y, pw, ph, 0.86);
-  const gy = y + 62;
-  const r = 47;
-  const step = pw / 5.4;
-  gauge(ctx, x + step * 0.62, gy, r, 'ALTITUDE', String(altitudeFeet(plane)), 'feet',
-    plane.y / 1100, plane.y < 90);
-  gauge(ctx, x + step * 1.72, gy, r, 'SPEED', String(speedKnots(plane)), 'knots',
-    plane.speed / 82, plane.stalled);
-  gauge(ctx, x + step * 2.82, gy, r, 'HEADING', `${String(headingDegrees(plane)).padStart(3, '0')}°`, 'compass',
-    headingDegrees(plane) / 360, false);
-  horizonGauge(ctx, x + step * 3.92, gy, r * 0.92, plane);
-  const bx = x + step * 4.55;
-  const bw = pw - step * 4.55 - 18;
-  bar(ctx, bx, y + 34, bw, 'FUEL', plane.fuel / 100,
-    plane.fuel < 18 ? '#ff6a4a' : PALETTE.lantern, `${Math.round(plane.fuel)}%`);
-  bar(ctx, bx, y + 74, bw, 'HULL', plane.hull / plane.hullMax,
-    plane.hull < 32 ? '#ff6a4a' : '#7fb069', `${Math.round(Math.max(0, plane.hull))}`);
-  bar(ctx, bx, y + 114, bw, 'THROTTLE', plane.throttle, '#8fc1d9',
-    `${Math.round(plane.throttle * 100)}%`);
-  if (plane.stalled) {
-    ctx.fillStyle = '#ff6a4a';
-    ctx.font = 'bold 17px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('STALL — NOSE DOWN', x + pw / 2, y - 12);
-  } else if (plane.flaps) {
-    ctx.fillStyle = PALETTE.cream;
-    ctx.font = 'bold 14px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('FLAPS DOWN', x + pw / 2, y - 12);
-  }
-  void sortieState;
-}
-
-export function drawMissionBoard(ctx, w, h, campaign, sortieState, plane) {
-  const bw = Math.min(392, w * 0.36);
-  const x = 16;
-  const y = 16;
-  const objectives = sortieState.sortie.objectives;
-  const bh = 92 + objectives.length * 25;
-  panel(ctx, x, y, bw, bh, 0.8);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = 'bold 17px Georgia, serif';
-  ctx.fillText(sortieState.sortie.title, x + 16, y + 30);
-  ctx.fillStyle = 'rgba(255,243,214,0.88)';
-  ctx.font = '13.5px system-ui, sans-serif';
-  wrapText(ctx, objectiveHint(sortieState, plane), x + 16, y + 54, bw - 32, 18, 2);
-  objectives.forEach((objective, i) => {
-    const oy = y + 96 + i * 25;
-    const done = i < sortieState.objectiveIndex;
-    const active = i === sortieState.objectiveIndex;
-    ctx.fillStyle = done ? '#7fb069' : active ? PALETTE.lantern : 'rgba(255,243,214,0.45)';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillText(done ? '✓' : active ? '➤' : '·', x + 16, oy);
-    ctx.fillStyle = done ? 'rgba(255,243,214,0.55)' : '#ffffff';
-    ctx.font = `${active ? 'bold ' : ''}14px system-ui, sans-serif`;
-    ctx.fillText(objective.label, x + 40, oy);
-  });
-  // Score strip under the board: the meta, always on screen.
-  const sy = y + bh + 10;
-  panel(ctx, x, sy, bw, 46, 0.78);
-  ctx.fillStyle = PALETTE.cream;
-  ctx.font = 'bold 15px system-ui, sans-serif';
-  const mins = Math.floor(sortieState.elapsed / 60);
-  const secs = String(Math.floor(sortieState.elapsed % 60)).padStart(2, '0');
-  ctx.fillText(`SCORE ${sortieState.score}`, x + 16, sy + 29);
-  ctx.fillText(`TIME ${mins}:${secs}`, x + bw * 0.38, sy + 29);
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.fillText(`CREDITS ${campaign.credits}`, x + bw * 0.66, sy + 29);
-  void h;
-}
-
-export function drawMinimap(ctx, w, h, plane, sortieState) {
-  const size = Math.min(196, w * 0.19);
-  const x = w - size - 16;
-  const y = 16;
-  panel(ctx, x, y, size, size + 30, 0.78);
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('LANTERN CHART', x + size / 2, y + 20);
-  const scale = size / 9200;
-  const toMap = (wx, wz) => [x + size / 2 + wx * scale, y + 30 + size / 2 - wz * scale];
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x + 5, y + 27, size - 10, size - 4, 10);
-  ctx.clip();
-  ctx.fillStyle = '#173a52';
-  ctx.fillRect(x, y + 26, size, size);
-  for (const island of ISLANDS) {
-    const [ix, iy] = toMap(island.x, island.z);
-    ctx.fillStyle = island.volcano ? '#8d6a4a' : '#4e7a4a';
-    ctx.beginPath();
-    ctx.arc(ix, iy, island.radius * scale, 0, Math.PI * 2);
-    ctx.fill();
-    if (island.volcano) {
-      ctx.fillStyle = PALETTE.lava;
+  let y = 132;
+  sortie.objectives.forEach((objective, index) => {
+    const done = index < state.objectiveIndex;
+    const active = index === state.objectiveIndex && !state.finished;
+    const marker = done ? '✓' : active ? '➤' : '·';
+    text(ctx, marker, 38, y, 16, done ? '#8fe3a8' : active ? GOLD : MUTED, 800);
+    text(ctx, objective.name, 62, y, 16.5, done ? MUTED : active ? INK : '#cfd6e4', active ? 800 : 600);
+    // Thermal objectives show their ride progress as a filling bar.
+    if (active && objective.kind === 'thermal') {
+      const fraction = clamp(state.thermalSeconds / THERMAL_SECONDS_NEEDED, 0, 1);
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
       ctx.beginPath();
-      ctx.arc(ix, iy, 3.4, 0, Math.PI * 2);
+      ctx.roundRect(62, y + 6, 220, 6, 3);
+      ctx.fill();
+      ctx.fillStyle = GOLD;
+      ctx.beginPath();
+      ctx.roundRect(62, y + 6, 220 * fraction, 6, 3);
       ctx.fill();
     }
+    y += 27;
+  });
+  panel(ctx, 18, 26 + height, 392, 46);
+  text(ctx, `SCORE ${state.score}`, 38, 56 + height, 17, INK, 800);
+  text(ctx, `TIME ${formatClock(state.elapsed)}`, 196, 56 + height, 17, INK, 800);
+  const par = state.elapsed <= sortie.parSeconds ? `PAR ${formatClock(sortie.parSeconds)}` : 'OVER PAR';
+  text(ctx, par, 398, 56 + height, 15, state.elapsed <= sortie.parSeconds ? MUTED : '#ff9d7a', 700, 'right');
+}
+
+// Label offsets so island names never sit on top of each other.
+const CHART_LABEL_OFFSETS = {
+  emberwick: [4, 30], terrace: [-4, 4], farferry: [0, -12],
+  sora: [10, 17], kala: [0, 17], lantern: [6, 16],
+};
+
+function drawLanternChart(ctx, world, plane, objective, width) {
+  const w = 196;
+  const h = 196;
+  const x = width - w - 18;
+  const y = 18;
+  panel(ctx, x, y, w, h);
+  text(ctx, 'LANTERN CHART', x + w / 2, y + 26, 14.5, GOLD, 800, 'center');
+  const mapX = x + 12;
+  const mapY = y + 36;
+  const mapW = w - 24;
+  const mapH = h - 48;
+  ctx.fillStyle = '#16324e';
+  ctx.beginPath();
+  ctx.roundRect(mapX, mapY, mapW, mapH, 8);
+  ctx.fill();
+  const worldToMap = (wx, wz) => [
+    mapX + ((wx + 3900) / 7800) * mapW,
+    mapY + (1 - (wz + 3900) / 7800) * mapH,
+  ];
+  const chartLabels = [];
+  for (const island of ISLANDS) {
+    const coast = world.coastlines[island.id];
+    ctx.fillStyle = island.volcano ? '#8a6a52' : '#4d7a4e';
+    ctx.beginPath();
+    coast.forEach((point, i) => {
+      const [mx, my] = worldToMap(point.x, point.z);
+      if (i === 0) ctx.moveTo(mx, my); else ctx.lineTo(mx, my);
+    });
+    ctx.closePath();
+    ctx.fill();
+    const [cx, cy] = worldToMap(island.x, island.z);
+    if (island.volcano) {
+      ctx.fillStyle = '#ff8c42';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 6);
+      ctx.lineTo(cx - 5.5, cy + 4);
+      ctx.lineTo(cx + 5.5, cy + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const label = island.name.replace(' Isle', '').replace('Mount ', 'Mt ');
+    const [ox, oy] = CHART_LABEL_OFFSETS[island.id] || [0, 4];
+    chartLabels.push({ label, x: cx + ox, y: cy + oy });
   }
-  ctx.strokeStyle = '#fff3d6';
-  ctx.lineWidth = 2.4;
-  for (const runway of RUNWAYS) {
-    const [rx, ry] = toMap(runway.x, runway.z);
+  // Thermal columns as small rising-air spirals on the chart.
+  for (const column of THERMALS) {
+    const [mx, my] = worldToMap(column.x, column.z);
+    ctx.strokeStyle = 'rgba(255,214,150,0.85)';
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(rx - Math.sin(runway.heading) * 9, ry + Math.cos(runway.heading) * 9);
-    ctx.lineTo(rx + Math.sin(runway.heading) * 9, ry - Math.cos(runway.heading) * 9);
+    ctx.arc(mx, my, 4.2, 0.4, Math.PI * 1.7);
     ctx.stroke();
-  }
-  const objective = currentObjective(sortieState);
-  if (objective) {
-    const [ox, oy] = toMap(objective.x, objective.z);
-    ctx.strokeStyle = PALETTE.lantern;
-    ctx.lineWidth = 2.6;
+    ctx.fillStyle = 'rgba(255,214,150,0.9)';
     ctx.beginPath();
-    ctx.arc(ox, oy, 8 + Math.sin(performance.now() / 240) * 2.4, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.lantern;
-    ctx.beginPath();
-    ctx.arc(ox, oy, 3, 0, Math.PI * 2);
+    ctx.arc(mx, my, 1.3, 0, Math.PI * 2);
     ctx.fill();
   }
-  const [px, py] = toMap(plane.x, plane.z);
+  for (const runway of RUNWAYS) {
+    const [mx, my] = worldToMap(runway.x, runway.z);
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(runway.heading);
+    ctx.fillStyle = '#f2e3b8';
+    ctx.fillRect(-1.6, -7, 3.2, 14);
+    ctx.restore();
+  }
+  // Island names last, on a dark halo, so no coastline or strip
+  // marker can paint over them.
+  for (const { label, x: lx, y: ly } of chartLabels) {
+    ctx.font = '700 10.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(10,18,32,0.62)';
+    const labelW = ctx.measureText(label).width + 6;
+    ctx.beginPath();
+    ctx.roundRect(lx - labelW / 2, ly - 9, labelW, 13, 4);
+    ctx.fill();
+    text(ctx, label, lx, ly, 10.5, '#eef3e2', 700, 'center');
+  }
+  if (objective) {
+    const [ox, oy] = worldToMap(objective.x, objective.z);
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ox, oy, 7 + Math.sin(performance.now() / 280) * 1.6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const [px, py] = worldToMap(plane.x, plane.z);
   ctx.save();
   ctx.translate(px, py);
   ctx.rotate(plane.heading);
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.moveTo(0, -9);
-  ctx.lineTo(6, 7);
-  ctx.lineTo(0, 3.6);
-  ctx.lineTo(-6, 7);
+  ctx.moveTo(0, -8);
+  ctx.lineTo(5, 6);
+  ctx.lineTo(0, 3);
+  ctx.lineTo(-5, 6);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
-  ctx.restore();
-  ctx.fillStyle = 'rgba(255,243,214,0.8)';
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.fillText('N', x + size / 2, y + 42);
-  void h;
 }
 
-export function drawObjectiveArrow(ctx, w, h, plane, sortieState, objectiveScreen) {
-  const objective = currentObjective(sortieState);
-  if (!objective) return;
-  const onScreen = objectiveScreen
-    && objectiveScreen.x > 60 && objectiveScreen.x < w - 60
-    && objectiveScreen.y > 60 && objectiveScreen.y < h - 190;
-  if (onScreen) return;
-  const dx = objective.x - plane.x;
-  const dz = objective.z - plane.z;
-  let rel = Math.atan2(dx, dz) - plane.heading;
-  while (rel > Math.PI) rel -= Math.PI * 2;
-  while (rel < -Math.PI) rel += Math.PI * 2;
-  const cx = w / 2 + Math.sin(rel) * Math.min(w * 0.38, 460);
-  const cy = h * 0.3 - Math.cos(rel) * 40 + (objective.y - plane.y) * -0.04;
-  ctx.save();
-  ctx.translate(clamp(cx, 70, w - 70), clamp(cy, 90, h - 230));
-  ctx.rotate(rel);
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.shadowColor = 'rgba(255,150,50,0.9)';
-  ctx.shadowBlur = 16;
+function gauge(ctx, cx, cy, radius, label, value, unit, needleFraction) {
+  ctx.fillStyle = '#101c33';
   ctx.beginPath();
-  ctx.moveTo(0, -26);
-  ctx.lineTo(17, 14);
-  ctx.lineTo(0, 5);
-  ctx.lineTo(-17, 14);
-  ctx.closePath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fill();
-  ctx.restore();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 15px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(`${Math.round(Math.hypot(dx, dz))} m`, clamp(cx, 70, w - 70), clamp(cy, 90, h - 230) + 38);
+  ctx.strokeStyle = PANEL_EDGE;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  for (let i = 0; i <= 10; i++) {
+    const angle = Math.PI * 0.75 + (i / 10) * Math.PI * 1.5;
+    const inner = radius * (i % 5 === 0 ? 0.78 : 0.86);
+    ctx.strokeStyle = 'rgba(244,236,217,0.75)';
+    ctx.lineWidth = i % 5 === 0 ? 2.4 : 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
+    ctx.lineTo(cx + Math.cos(angle) * radius * 0.94, cy + Math.sin(angle) * radius * 0.94);
+    ctx.stroke();
+  }
+  const needleAngle = Math.PI * 0.75 + clamp(needleFraction, 0, 1) * Math.PI * 1.5;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 3.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(needleAngle) * radius * 0.8, cy + Math.sin(needleAngle) * radius * 0.8);
+  ctx.stroke();
+  ctx.fillStyle = GOLD;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+  ctx.fill();
+  text(ctx, label, cx, cy - radius * 0.42, 12.5, MUTED, 800, 'center');
+  text(ctx, value, cx, cy + radius * 0.52, 27, INK, 800, 'center');
+  text(ctx, unit, cx, cy + radius * 0.78, 11.5, MUTED, 600, 'center');
 }
 
-export function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 4) {
-  const words = text.split(' ');
-  let line = '';
-  let lines = 0;
+function bar(ctx, x, y, w, label, fraction, valueText, colour) {
+  text(ctx, label, x, y + 4, 13.5, MUTED, 800);
+  text(ctx, valueText, x + w, y + 4, 13.5, INK, 700, 'right');
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath();
+  ctx.roundRect(x, y + 10, w, 9, 4.5);
+  ctx.fill();
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.roundRect(x, y + 10, Math.max(0, w * clamp(fraction, 0, 1)), 9, 4.5);
+  ctx.fill();
+}
+
+function drawInstruments(ctx, plane, specs, env, width, height) {
+  const panelW = 736;
+  const panelH = 148;
+  const x = (width - panelW) / 2;
+  const y = height - panelH - 16;
+  panel(ctx, x, y, panelW, panelH, 18);
+  const feet = Math.max(0, Math.round(plane.y * 3.281));
+  const knots = Math.round(plane.speed * 1.944);
+  const heading = headingDegrees(plane.heading);
+  gauge(ctx, x + 92, y + 74, 60, 'ALTITUDE', String(feet), 'feet', feet / 4200);
+  gauge(ctx, x + 248, y + 74, 60, 'SPEED', String(knots), 'knots', knots / 170);
+  gauge(ctx, x + 404, y + 74, 60, 'HEADING', `${String(heading).padStart(3, '0')}°`, 'compass', heading / 360);
+
+  // Artificial horizon.
+  const hx = x + 540;
+  const hy = y + 62;
+  const hr = 44;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.translate(hx, hy);
+  ctx.rotate(-plane.bank);
+  const pitchOffset = clamp(plane.pitch, -1, 1) * 20 + clamp(plane.vy, -12, 12) * 0.8;
+  ctx.fillStyle = '#7fb6e4';
+  ctx.fillRect(-hr * 1.4, -hr * 1.4 + pitchOffset, hr * 2.8, hr * 1.4);
+  ctx.fillStyle = '#8a6a48';
+  ctx.fillRect(-hr * 1.4, pitchOffset, hr * 2.8, hr * 1.4);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-hr * 1.4, pitchOffset);
+  ctx.lineTo(hr * 1.4, pitchOffset);
+  ctx.stroke();
+  ctx.restore();
+  ctx.strokeStyle = PANEL_EDGE;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 3.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(hx - 24, hy);
+  ctx.lineTo(hx - 7, hy);
+  ctx.lineTo(hx, hy + 6);
+  ctx.lineTo(hx + 7, hy);
+  ctx.lineTo(hx + 24, hy);
+  ctx.stroke();
+  // Variometer readout under the horizon: climb in feet per minute.
+  const fpm = Math.round((plane.vario || 0) * 197);
+  const varioLabel = `VARIO ${fpm >= 0 ? '+' : ''}${fpm} fpm`;
+  text(ctx, varioLabel, hx, y + 132, 12.5, fpm > 120 ? '#8fe3a8' : MUTED, 800, 'center');
+
+  const barX = x + 612;
+  const barW = 104;
+  bar(ctx, barX, y + 18, barW, 'FUEL', plane.fuel / specs.fuelCapacity,
+    `${Math.round((plane.fuel / specs.fuelCapacity) * 100)}%`,
+    plane.fuel / specs.fuelCapacity < 0.18 ? '#ff7a5c' : '#f2b04e');
+  bar(ctx, barX, y + 60, barW, 'HULL', plane.hull / specs.hullCapacity,
+    String(Math.max(0, Math.round(plane.hull))),
+    plane.hull / specs.hullCapacity < 0.3 ? '#ff7a5c' : '#8fe3a8');
+  bar(ctx, barX, y + 102, barW, 'THROTTLE', plane.throttle,
+    `${Math.round(plane.throttle * 100)}%`, '#7fc4e8');
+
+  // Warnings and state readouts above the panel.
+  const warnings = [];
+  if (plane.stallWarning && !plane.onGround) warnings.push(['STALL — NOSE DOWN, THROTTLE UP', '#ff7a5c']);
+  if (plane.thermalLift > 1.6 && !plane.onGround) {
+    warnings.push([`THERMAL LIFT +${plane.thermalLift.toFixed(1)} m/s — CIRCLE IN IT`, '#8fe3a8']);
+  }
+  if (plane.flaps) warnings.push(['FLAPS DOWN', GOLD]);
+  if (Math.abs(plane.trim || 0) > 0.06) {
+    warnings.push([`TRIM ${plane.trim > 0 ? 'NOSE-UP' : 'NOSE-DOWN'} ${Math.round(Math.abs(plane.trim) * 100)}%`, '#bcd8f2']);
+  }
+  if (plane.fuel <= 0) warnings.push(['TANK EMPTY — GLIDE HER IN', '#ff7a5c']);
+  else if (plane.fuel / specs.fuelCapacity < 0.15) warnings.push(['LOW FUEL', '#ffb27a']);
+  if (env.wind >= 6) {
+    const cross = Math.abs(crosswindFor(RUNWAYS[0], env));
+    warnings.push([`WIND ${Math.round(env.wind * 1.944)} KT · CROSSWIND ${Math.round(cross * 1.944)} KT`, '#bcd8f2']);
+  }
+  warnings.forEach(([label, colour], i) => {
+    text(ctx, label, x + 6, y - 14 - i * 24, 15.5, colour, 800, 'left');
+  });
+}
+
+function drawBanner(ctx, state, width) {
+  if (state.elapsed > state.bannerUntil || !state.banner) return;
+  // The pill lives in the free sky between mission board and chart.
+  const left = 428;
+  const right = width - 228;
+  const centreX = (left + right) / 2;
+  ctx.font = '700 17.5px system-ui, sans-serif';
+  const words = state.banner.split(' ');
+  const lines = [''];
   for (const word of words) {
-    const trial = line ? `${line} ${word}` : word;
-    if (ctx.measureText(trial).width > maxWidth && line) {
-      ctx.fillText(line, x, y + lines * lineHeight);
-      lines += 1;
-      line = word;
-      if (lines >= maxLines) return lines;
-    } else line = trial;
+    const trial = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${word}` : word;
+    if (ctx.measureText(trial).width > right - left - 40 && lines.length < 2) lines.push(word);
+    else lines[lines.length - 1] = trial;
   }
-  if (line && lines < maxLines) ctx.fillText(line, x, y + lines * lineHeight);
-  return lines + 1;
+  const w = Math.max(...lines.map((line) => ctx.measureText(line).width)) + 44;
+  const h = lines.length > 1 ? 62 : 42;
+  panel(ctx, centreX - w / 2, 26, w, h, 21);
+  lines.forEach((line, i) => {
+    text(ctx, line, centreX, 26 + h / 2 + 6 + i * 22 - (lines.length - 1) * 11, 17.5, INK, 700, 'center');
+  });
 }
 
-function starRow(ctx, cx, cy, stars, size = 17) {
+function drawObjectiveArrow(ctx, plane, objective, width, height) {
+  if (!objective) return;
+  const targetBearing = Math.atan2(objective.x - plane.x, objective.z - plane.z);
+  let relative = targetBearing - plane.heading;
+  while (relative > Math.PI) relative -= Math.PI * 2;
+  while (relative < -Math.PI) relative += Math.PI * 2;
+  if (Math.abs(relative) < 0.35) return; // it is in front of you already
+  const cx = width / 2;
+  const cy = height * 0.34;
+  const radius = 92;
+  const ax = cx + Math.sin(relative) * radius;
+  const ay = cy - Math.cos(relative) * radius * 0.55;
   ctx.save();
-  ctx.textAlign = 'center';
-  ctx.font = `${size * 1.7}px system-ui, sans-serif`;
-  for (let i = 0; i < 3; i++) {
-    ctx.fillStyle = i < stars ? PALETTE.lantern : 'rgba(255,243,214,0.28)';
-    ctx.fillText('★', cx + (i - 1) * size * 2.1, cy);
-  }
+  ctx.translate(ax, ay);
+  ctx.rotate(relative);
+  ctx.fillStyle = 'rgba(255,196,92,0.92)';
+  ctx.beginPath();
+  ctx.moveTo(0, -15);
+  ctx.lineTo(10, 10);
+  ctx.lineTo(0, 4);
+  ctx.lineTo(-10, 10);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
-// Title + hangar. Returns clickable regions for the mouse.
-export function drawTitleScreen(ctx, w, h, campaign, hoverId) {
-  const regions = [];
-  ctx.fillStyle = 'rgba(10,14,30,0.34)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.shadowColor = 'rgba(0,0,0,0.65)';
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = PALETTE.cream;
-  ctx.font = `bold ${Math.min(64, w * 0.054)}px Georgia, serif`;
-  ctx.fillText('LANTERN POST', w / 2, h * 0.115);
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = `italic ${Math.min(28, w * 0.024)}px Georgia, serif`;
-  ctx.fillText('— Volcano Mail Run —', w / 2, h * 0.115 + 38);
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(255,243,214,0.94)';
-  ctx.font = '16px system-ui, sans-serif';
-  ctx.fillText('Fly the LP-3 “Moth” between six volcanic islands: thread lantern rings, drop mail into lamp circles,', w / 2, h * 0.115 + 68);
-  ctx.fillText('photograph craters, and land before the fuel — or the light — runs out.', w / 2, h * 0.115 + 90);
-
-  const bw = Math.min(1080, w * 0.9);
-  const bx = (w - bw) / 2;
-  const by = h * 0.305;
-  panel(ctx, bx, by, bw, h * 0.465, 0.86);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = 'bold 19px Georgia, serif';
-  ctx.fillText('THE SIX SORTIES', bx + 26, by + 38);
-  SORTIES.forEach((sortie, i) => {
-    const sy = by + 72 + i * 37;
-    const current = i === campaign.sortieIndex && !campaign.finished;
-    ctx.fillStyle = current ? 'rgba(255,184,77,0.16)' : 'transparent';
-    ctx.beginPath();
-    ctx.roundRect(bx + 16, sy - 24, bw * 0.52, 33, 8);
-    ctx.fill();
-    ctx.fillStyle = current ? '#ffffff' : 'rgba(255,243,214,0.78)';
-    ctx.font = `${current ? 'bold ' : ''}16.5px system-ui, sans-serif`;
-    ctx.fillText(sortie.title, bx + 28, sy);
-    starRow(ctx, bx + bw * 0.52 - 52, sy + 1, campaign.stars[i], 10);
-  });
-  ctx.fillStyle = 'rgba(255,243,214,0.9)';
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.fillText(`Credits ${campaign.credits} · Total score ${campaign.totalScore}`, bx + 28, by + 72 + 6 * 37 + 6);
-
-  const hx = bx + bw * 0.56;
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = 'bold 19px Georgia, serif';
-  ctx.fillText('HANGAR — KEYS 1–5 BUY', hx, by + 38);
-  UPGRADES.forEach((upgrade, i) => {
-    const uy = by + 58 + i * 56;
-    const level = campaign.levels[upgrade.id];
-    const maxed = level >= upgrade.max;
-    const cost = maxed ? null : upgrade.cost[level];
-    const afford = !maxed && campaign.credits >= cost;
-    const id = `buy-${upgrade.id}`;
-    ctx.fillStyle = hoverId === id && afford ? 'rgba(255,184,77,0.24)' : 'rgba(255,243,214,0.07)';
-    ctx.beginPath();
-    ctx.roundRect(hx - 8, uy - 8, bw * 0.42, 50, 10);
-    ctx.fill();
-    regions.push({ id, x: hx - 8, y: uy - 8, w: bw * 0.42, h: 50 });
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 15.5px system-ui, sans-serif';
-    ctx.fillText(`${i + 1}. ${upgrade.name}`, hx + 4, uy + 13);
-    ctx.fillStyle = 'rgba(255,243,214,0.78)';
-    ctx.font = '13px system-ui, sans-serif';
-    ctx.fillText(upgrade.blurb, hx + 4, uy + 33);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = maxed ? '#7fb069' : afford ? PALETTE.lantern : '#ff8a6a';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillText(maxed ? 'MAX' : `${cost} cr`, hx + bw * 0.42 - 18, uy + 13);
-    ctx.fillStyle = PALETTE.lantern;
-    ctx.font = '14px system-ui, sans-serif';
-    ctx.fillText('●'.repeat(level) + '○'.repeat(upgrade.max - level), hx + bw * 0.42 - 18, uy + 33);
-    ctx.textAlign = 'left';
-  });
-
-  const startY = by + h * 0.465 + 16;
-  const label = campaign.finished ? 'CAMPAIGN COMPLETE — FLY AGAIN (ENTER)' : 'TAKE OFF — PRESS ENTER OR CLICK';
-  ctx.fillStyle = hoverId === 'start' ? PALETTE.lantern : 'rgba(228,87,46,0.95)';
-  ctx.beginPath();
-  ctx.roundRect(w / 2 - 250, startY, 500, 52, 16);
-  ctx.fill();
-  regions.push({ id: 'start', x: w / 2 - 250, y: startY, w: 500, h: 52 });
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(label, w / 2, startY + 34);
-  ctx.fillStyle = 'rgba(255,243,214,0.92)';
-  ctx.font = '14px system-ui, sans-serif';
-  ctx.fillText(CONTROLS.slice(0, 4).map(([k, v]) => `${k}: ${v}`).join('   ·   '), w / 2, startY + 80);
-  ctx.fillText(CONTROLS.slice(4).map(([k, v]) => `${k}: ${v}`).join('   ·   '), w / 2, startY + 102);
-  return regions;
+export function drawFlightHud(ctx, view) {
+  const { state, plane, world, specs, env, width, height } = view;
+  drawMissionBoard(ctx, state, plane);
+  drawLanternChart(ctx, world, plane, currentObjective(state), width);
+  drawBanner(ctx, state, width);
+  drawObjectiveArrow(ctx, plane, currentObjective(state), width, height);
+  drawInstruments(ctx, plane, specs, env, width, height);
+  if (plane.damageFlash > 0) {
+    ctx.fillStyle = `rgba(220,60,40,${plane.damageFlash * 0.22})`;
+    ctx.fillRect(0, 0, width, height);
+  }
 }
 
-export function drawDebrief(ctx, w, h, campaign, sortieState, result, failed) {
-  ctx.fillStyle = 'rgba(10,14,30,0.45)';
-  ctx.fillRect(0, 0, w, h);
-  const bw = Math.min(640, w * 0.7);
-  const bh = failed ? 330 : 470;
-  const x = (w - bw) / 2;
-  const y = (h - bh) / 2;
-  panel(ctx, x, y, bw, bh, 0.92);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = failed ? '#ff8a6a' : PALETTE.lantern;
-  ctx.font = 'bold 36px Georgia, serif';
-  ctx.fillText(failed ? 'SORTIE LOST' : 'MAIL DELIVERED', w / 2, y + 58);
-  ctx.fillStyle = PALETTE.cream;
-  ctx.font = 'italic 17px Georgia, serif';
-  ctx.fillText(sortieState.sortie.title, w / 2, y + 88);
-  if (failed) {
-    ctx.fillStyle = 'rgba(255,243,214,0.92)';
-    ctx.font = '16.5px system-ui, sans-serif';
-    wrapText(ctx, sortieState.failReason, x + 50, y + 140, bw - 100, 24, 4);
-    ctx.font = 'bold 18px system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText('ENTER — fly it again · ESC — hangar', w / 2, y + bh - 42);
-    return [{ id: 'retry', x: x + 60, y: y + bh - 86, w: bw - 120, h: 56 }];
+export function drawHangar(ctx, view) {
+  const { campaign, selected, width, height } = view;
+  ctx.fillStyle = 'rgba(10,16,30,0.42)';
+  ctx.fillRect(0, 0, width, height);
+  text(ctx, 'LANTERN POST', width / 2, 82, 64, INK, 900, 'center');
+  text(ctx, '— Volcano Mail Run —', width / 2, 122, 30, GOLD, 800, 'center');
+  text(ctx, 'Fly the LP-3 “Moth” between six volcanic islands: thread lantern rings, drop mail into lamp circles,',
+    width / 2, 154, 17.5, INK, 600, 'center');
+  text(ctx, 'photograph smoking craters, ride dawn thermals, and land on grass before the fuel — or the light — runs out.',
+    width / 2, 178, 17.5, INK, 600, 'center');
+
+  const panelX = width / 2 - 520;
+  const panelY = 200;
+  const panelW = 1040;
+  const panelH = 356;
+  panel(ctx, panelX, panelY, panelW, panelH, 18);
+  text(ctx, 'THE NINE SORTIES', panelX + 34, panelY + 42, 19, GOLD, 800);
+  text(ctx, 'HANGAR — KEYS 1–5 BUY', panelX + 560, panelY + 42, 19, GOLD, 800);
+  SORTIES.forEach((sortie, i) => {
+    const y = panelY + 76 + i * 29;
+    const locked = sortie.id > campaign.unlocked;
+    if (sortie.id === selected) {
+      ctx.fillStyle = 'rgba(255,196,92,0.18)';
+      ctx.beginPath();
+      ctx.roundRect(panelX + 20, y - 22, 500, 28, 8);
+      ctx.fill();
+    }
+    const stars = campaign.stars[sortie.id] || 0;
+    text(ctx, `Sortie ${sortie.id} · ${sortie.name}`, panelX + 34, y, 17,
+      locked ? MUTED : sortie.id === selected ? INK : '#dbe2ef', sortie.id === selected ? 800 : 600);
+    for (let s = 0; s < 3; s++) {
+      text(ctx, '★', panelX + 448 + s * 24, y, 16, s < stars ? GOLD : 'rgba(185,194,212,0.4)', 800, 'center');
+    }
+    if (locked) text(ctx, 'locked', panelX + 404, y, 13, MUTED, 600, 'right');
+  });
+  text(ctx, `Credits ${campaign.credits} · Total score ${campaign.totalScore} · ↑↓ choose sortie`,
+    panelX + 34, panelY + panelH - 20, 16.5, GOLD, 700);
+
+  UPGRADES.forEach((upgrade, i) => {
+    const y = panelY + 64 + i * 56;
+    const level = campaign.levels[upgrade.id] || 0;
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.beginPath();
+    ctx.roundRect(panelX + 548, y - 8, 458, 48, 10);
+    ctx.fill();
+    text(ctx, `${i + 1}. ${upgrade.name}`, panelX + 566, y + 14, 17, INK, 800);
+    text(ctx, upgrade.blurb, panelX + 566, y + 34, 13.5, MUTED, 600);
+    const costLabel = level >= 3 ? 'MAX' : `${upgradeCost(upgrade, level)} cr`;
+    text(ctx, costLabel, panelX + 988, y + 14, 16, GOLD, 800, 'right');
+    for (let s = 0; s < 3; s++) {
+      ctx.fillStyle = s < level ? GOLD : 'rgba(185,194,212,0.35)';
+      ctx.beginPath();
+      ctx.arc(panelX + 976 - (2 - s) * 20, y + 30, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  const buttonW = 460;
+  const buttonX = width / 2 - buttonW / 2;
+  const buttonY = panelY + panelH + 20;
+  ctx.fillStyle = '#d95f33';
+  ctx.beginPath();
+  ctx.roundRect(buttonX, buttonY, buttonW, 52, 14);
+  ctx.fill();
+  text(ctx, 'TAKE OFF — PRESS ENTER OR CLICK', width / 2, buttonY + 35, 20, '#ffffff', 900, 'center');
+  CONTROL_LINES.slice(0, 4).forEach((line, i) => {
+    const colX = i < 2 ? width / 2 - 340 : width / 2 + 40;
+    const rowY = buttonY + 80 + (i % 2) * 22;
+    text(ctx, line, colX, rowY, 14, MUTED, 600);
+  });
+  if (view.notice) text(ctx, view.notice, width / 2, buttonY - 10, 16, '#ffb27a', 700, 'center');
+}
+
+export function drawDebrief(ctx, view) {
+  const { state, result, width, height } = view;
+  ctx.fillStyle = 'rgba(10,16,30,0.55)';
+  ctx.fillRect(0, 0, width, height);
+  const panelW = 640;
+  const panelH = 430;
+  const x = width / 2 - panelW / 2;
+  const y = height / 2 - panelH / 2;
+  panel(ctx, x, y, panelW, panelH, 20);
+  const title = result.finished ? 'SORTIE COMPLETE' : 'SORTIE LOST';
+  text(ctx, title, width / 2, y + 62, 36, result.finished ? GOLD : '#ff9d7a', 900, 'center');
+  text(ctx, `Sortie ${state.sortie.id} · ${state.sortie.name}`, width / 2, y + 94, 18, INK, 700, 'center');
+  if (!result.finished && state.failReason) {
+    text(ctx, state.failReason, width / 2, y + 124, 16, MUTED, 600, 'center');
   }
-  starRow(ctx, w / 2, y + 138, result.stars, 22);
-  const rows = [
-    ['Objectives', sortieState.score],
-    ['Time bonus', result.timeBonus],
-    ['Fuel remaining', result.fuelBonus],
-    ['Hull intact', result.hullBonus],
-    ['SORTIE SCORE', result.score],
+  let rowY = y + 158;
+  for (const entry of state.log.slice(-6)) {
+    text(ctx, entry.name, x + 48, rowY, 16, INK, 600);
+    text(ctx, `+${entry.points}`, x + panelW - 48, rowY, 16, GOLD, 800, 'right');
+    rowY += 27;
+  }
+  rowY += 8;
+  const lines = [
+    ['Time', `${formatClock(state.elapsed)} (par ${formatClock(state.sortie.parSeconds)})`],
+    ['Time bonus', `+${result.timeBonus}`],
+    ['Hull bonus', `+${result.hullBonus}`],
+    ['Score', String(result.total)],
     ['Credits earned', `+${result.credits} cr`],
   ];
-  rows.forEach(([label, value], i) => {
-    const ry = y + 188 + i * 36;
-    const strong = i >= 4;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = strong ? '#ffffff' : 'rgba(255,243,214,0.88)';
-    ctx.font = `${strong ? 'bold ' : ''}18px system-ui, sans-serif`;
-    ctx.fillText(label, x + 90, ry);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = strong ? PALETTE.lantern : '#ffffff';
-    ctx.fillText(String(value), x + bw - 90, ry);
-  });
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 18px system-ui, sans-serif';
-  ctx.fillText(campaign.finished
-    ? 'All six sorties flown — the archipelago is lit. ENTER for the hangar.'
-    : 'ENTER — hangar & next sortie', w / 2, y + bh - 34);
-  return [{ id: 'next', x: x + 60, y: y + bh - 78, w: bw - 120, h: 56 }];
+  for (const [label, value] of lines) {
+    text(ctx, label, x + 48, rowY, 16.5, MUTED, 600);
+    text(ctx, value, x + panelW - 48, rowY, 16.5, INK, 800, 'right');
+    rowY += 28;
+  }
+  for (let s = 0; s < 3; s++) {
+    text(ctx, '★', width / 2 - 44 + s * 44, y + panelH - 66, 36,
+      s < result.stars ? GOLD : 'rgba(185,194,212,0.35)', 900, 'center');
+  }
+  text(ctx, 'ENTER — back to the hangar · R — fly it again', width / 2, y + panelH - 26, 15.5, MUTED, 600, 'center');
 }
 
-export function drawPause(ctx, w, h) {
-  ctx.fillStyle = 'rgba(10,14,30,0.55)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.cream;
-  ctx.font = 'bold 44px Georgia, serif';
-  ctx.fillText('PAUSED', w / 2, h * 0.4);
-  ctx.font = '17px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,243,214,0.92)';
-  CONTROLS.forEach(([key, what], i) => {
-    ctx.fillText(`${key} — ${what}`, w / 2, h * 0.4 + 52 + i * 28);
+export function drawPaused(ctx, width, height) {
+  ctx.fillStyle = 'rgba(10,16,30,0.5)';
+  ctx.fillRect(0, 0, width, height);
+  panel(ctx, width / 2 - 280, height / 2 - 170, 560, 340, 20);
+  text(ctx, 'PAUSED', width / 2, height / 2 - 104, 38, GOLD, 900, 'center');
+  CONTROL_LINES.forEach((line, i) => {
+    text(ctx, line, width / 2, height / 2 - 52 + i * 27, 16.5, INK, 600, 'center');
   });
-  ctx.fillStyle = PALETTE.lantern;
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillText('P or ESC to resume · R restart sortie · Q quit to hangar', w / 2, h * 0.4 + 52 + CONTROLS.length * 28 + 18);
-}
-
-export function drawMessage(ctx, w, h, sortieState) {
-  if (sortieState.elapsed > sortieState.messageUntil || !sortieState.message) return;
-  ctx.font = 'bold 19px system-ui, sans-serif';
-  const tw = ctx.measureText(sortieState.message).width;
-  const bw = Math.min(w * 0.8, tw + 52);
-  panel(ctx, (w - bw) / 2, h * 0.155, bw, 46, 0.82);
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
-  ctx.fillText(sortieState.message, w / 2, h * 0.155 + 30);
+  text(ctx, 'P or ESC — resume', width / 2, height / 2 + 140, 15.5, MUTED, 600, 'center');
 }

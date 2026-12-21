@@ -1,178 +1,308 @@
-// Sortie bookkeeping: objectives in order, scoring, stars, credits and
-// the hangar. Pure state transitions — the renderer only reads this.
-import { SORTIES, UPGRADES, RUNWAYS } from './config.js';
-import { distance3d } from './physics.js';
-import { isOnRunway } from './world.js';
+// Sortie flow: sequential objectives, scoring, stars, credits and the
+// hangar. Pure state transitions — main.js feeds it plane events and
+// render.js/hud.js only read it, so the smoke test can fly whole
+// sorties headlessly through this module alone.
+
+import { SORTIES, UPGRADES, campaignTotals, runwayById, upgradeCost } from './config.js';
+import { bearingTo, distance2d, headingDegrees, releaseCrate, stepCrate } from './physics.js';
+import { terrainHeight } from './world.js';
+
+export { campaignTotals };
 
 export function newCampaign() {
   return {
-    sortieIndex: 0,
-    credits: 90,
+    credits: 640,
     totalScore: 0,
-    stars: SORTIES.map(() => 0),
+    stars: {}, // sortieId -> 0..3
     levels: { engine: 0, wings: 0, tank: 0, hull: 0, rudder: 0 },
-    finished: false,
+    unlocked: 1,
   };
 }
 
-export function newSortieState(campaign) {
-  const sortie = SORTIES[campaign.sortieIndex];
+export function loadCampaign(storage) {
+  try {
+    const raw = storage && storage.getItem('lantern-post-campaign');
+    if (!raw) return newCampaign();
+    const parsed = JSON.parse(raw);
+    const fresh = newCampaign();
+    return { ...fresh, ...parsed, levels: { ...fresh.levels, ...(parsed.levels || {}) } };
+  } catch {
+    return newCampaign();
+  }
+}
+
+export function saveCampaign(storage, campaign) {
+  try {
+    if (storage) storage.setItem('lantern-post-campaign', JSON.stringify(campaign));
+  } catch { /* private mode: the campaign simply does not persist */ }
+}
+
+export function buyUpgrade(campaign, upgradeId) {
+  const upgrade = UPGRADES.find((u) => u.id === upgradeId);
+  if (!upgrade) return { ok: false, reason: 'unknown upgrade' };
+  const level = campaign.levels[upgradeId] || 0;
+  if (level >= 3) return { ok: false, reason: 'already at level 3' };
+  const cost = upgradeCost(upgrade, level);
+  if (campaign.credits < cost) return { ok: false, reason: 'not enough credits', cost };
+  campaign.credits -= cost;
+  campaign.levels[upgradeId] = level + 1;
+  return { ok: true, cost, level: level + 1, name: upgrade.name };
+}
+
+export function startSortie(sortieId) {
+  const sortie = SORTIES.find((s) => s.id === sortieId) || SORTIES[0];
   return {
     sortie,
     objectiveIndex: 0,
-    cratesLeft: sortie.objectives.filter((o) => o.kind === 'drop').length + 1,
-    crates: [],
-    elapsed: 0,
     score: 0,
-    message: sortie.brief,
-    messageUntil: 7,
-    done: false,
+    elapsed: 0,
+    crates: [],
+    cratesLeft: sortie.objectives.filter((o) => o.kind === 'drop').length + 1,
+    photosTaken: 0,
+    thermalSeconds: 0,
+    thermalGain: 0,
+    finished: false,
     failed: false,
     failReason: '',
-    landedRunway: null,
+    banner: sortie.briefing,
+    bannerUntil: 7,
+    lastGrade: '',
+    log: [],
   };
 }
 
-export function currentObjective(state) {
-  return state.sortie.objectives[state.objectiveIndex] || null;
-}
+export const currentObjective = (state) => state.sortie.objectives[state.objectiveIndex] || null;
 
-function completeObjective(state, events, note) {
+export function objectiveReadout(state, plane) {
   const objective = currentObjective(state);
-  state.score += objective.kind === 'land' ? 300 : 200;
-  events.push({ type: 'objective', label: objective.label, note });
-  state.objectiveIndex += 1;
-  state.message = note;
-  state.messageUntil = state.elapsed + 4.5;
-  if (state.objectiveIndex >= state.sortie.objectives.length) {
-    state.done = true;
-    events.push({ type: 'sortie-done' });
-  }
-  return events;
+  if (!objective) return null;
+  const dist = Math.round(distance2d(plane.x, plane.z, objective.x, objective.z));
+  const bearing = headingDegrees(bearingTo(plane.x, plane.z, objective.x, objective.z));
+  const verb = {
+    ring: 'Fly through', drop: 'Drop the crate on', photo: 'Photograph',
+    land: 'Land at', thermal: 'Ride the rising air of',
+  }[objective.kind];
+  return {
+    objective, dist, bearing, verb,
+    label: `${verb}: ${objective.name} · ${dist} m · bearing ${String(bearing).padStart(3, '0')}°`,
+  };
 }
 
-// Called every tick with the plane and any fresh pilot actions.
-// actions: { drop: bool, photo: bool } — Space means both, by objective.
-export function stepMissions(state, plane, actions, dt, physicsEvents) {
+function completeObjective(state, points, note) {
+  const objective = currentObjective(state);
+  state.score += points;
+  state.log.push({ name: objective.name, points, note });
+  state.objectiveIndex += 1;
+  state.thermalSeconds = 0;
+  state.banner = note;
+  state.bannerUntil = state.elapsed + 4.5;
+  if (state.objectiveIndex >= state.sortie.objectives.length) {
+    state.finished = true;
+    state.banner = 'Sortie complete — bring her home to the hangar.';
+    state.bannerUntil = state.elapsed + 6;
+  }
+  return { type: 'objective-complete', objective, points, note, finished: state.finished };
+}
+
+// Ring check: crossing the ring's disc, not merely touching its centre.
+// A segment-sphere fallback catches fast passes between frames.
+export function ringCrossing(state, plane, prev) {
+  const objective = currentObjective(state);
+  if (!objective || objective.kind !== 'ring') return null;
+  const distNow = Math.hypot(plane.x - objective.x, plane.y - objective.y, plane.z - objective.z);
+  if (distNow < objective.radius * 0.92) {
+    const centred = 1 - distNow / objective.radius;
+    return { points: 200 + Math.round(centred * 120), centred };
+  }
+  const dx = plane.x - prev.x;
+  const dy = plane.y - prev.y;
+  const dz = plane.z - prev.z;
+  const lengthSq = dx * dx + dy * dy + dz * dz;
+  if (lengthSq > 0) {
+    const t = Math.max(0, Math.min(1,
+      ((objective.x - prev.x) * dx + (objective.y - prev.y) * dy + (objective.z - prev.z) * dz) / lengthSq));
+    const closest = Math.hypot(
+      prev.x + dx * t - objective.x,
+      prev.y + dy * t - objective.y,
+      prev.z + dz * t - objective.z,
+    );
+    if (closest < objective.radius * 0.92) return { points: 210, centred: 0.3 };
+  }
+  return null;
+}
+
+// Thermal objective: stay in the named column's rising air, circling,
+// until the variometer has paid out three seconds of real lift.
+export const THERMAL_SECONDS_NEEDED = 3;
+export function thermalProgress(state, plane, dt) {
+  const objective = currentObjective(state);
+  if (!objective || objective.kind !== 'thermal') return null;
+  const inside = plane.inThermal === objective.thermalId && plane.thermalLift > 1.6;
+  if (inside) {
+    state.thermalSeconds += dt;
+    state.thermalGain += plane.thermalLift * dt;
+  } else {
+    state.thermalSeconds = Math.max(0, state.thermalSeconds - dt * 0.5);
+  }
+  if (state.thermalSeconds >= THERMAL_SECONDS_NEEDED) {
+    const points = 260 + Math.round(Math.min(140, state.thermalGain * 4));
+    return { points, gain: Math.round(state.thermalGain) };
+  }
+  return null;
+}
+
+// Photo framing: closer, lower and slower frames the crater better.
+export function photoFraming(state, plane) {
+  const objective = currentObjective(state);
+  if (!objective || objective.kind !== 'photo') return null;
+  const dist = distance2d(plane.x, plane.z, objective.x, objective.z);
+  const heightAbove = plane.y - objective.y;
+  if (dist > objective.radius) return { ok: false, reason: `too far — ${Math.round(dist)} m from the subject` };
+  if (heightAbove < 40) return { ok: false, reason: 'too low over the crater' };
+  if (heightAbove > 520) return { ok: false, reason: 'too high — descend for the survey' };
+  if (plane.speed > 58) return { ok: false, reason: 'too fast — throttle back for the shutter' };
+  const framing = 1 - Math.abs(heightAbove - 240) / 520;
+  return { ok: true, points: 240 + Math.round(framing * 160), dist: Math.round(dist), heightAbove: Math.round(heightAbove) };
+}
+
+export function dropQuality(objective, crate) {
+  const dist = distance2d(crate.x, crate.z, objective.x, objective.z);
+  if (dist <= objective.radius) {
+    return { hit: true, dist: Math.round(dist), points: 260 + Math.round((1 - dist / objective.radius) * 140) };
+  }
+  return { hit: false, dist: Math.round(dist), points: 0 };
+}
+
+// Feed one frame of flight into the sortie. Returns events for audio/HUD.
+export function updateSortie(state, plane, prev, dt, env, actions) {
   const events = [];
-  if (state.done || state.failed) return events;
+  if (state.finished || state.failed) return events;
   state.elapsed += dt;
   const objective = currentObjective(state);
   if (!objective) return events;
 
-  if (physicsEvents.includes('crashed')) {
-    state.failed = true;
-    state.failReason = 'The Moth came down hard. The lanterns will be relit tomorrow.';
-    events.push({ type: 'failed', reason: state.failReason });
-    return events;
-  }
-  if (plane.fuel <= 0 && plane.onGround && plane.speed < 3 && objective.kind !== 'land') {
-    state.failed = true;
-    state.failReason = 'Out of fuel and down far from a strip. A fishing boat tows you home.';
-    events.push({ type: 'failed', reason: state.failReason });
-    return events;
+  if (objective.kind === 'ring') {
+    const crossing = ringCrossing(state, plane, prev);
+    if (crossing) {
+      events.push(completeObjective(state, crossing.points,
+        crossing.centred > 0.55 ? 'Dead centre — the lanterns flare.' : 'Through the ring.'));
+    }
   }
 
-  if (objective.kind === 'ring') {
-    if (distance3d(plane, objective) < objective.radius) {
-      return completeObjective(state, events, `Through! ${objective.label} lit.`);
+  if (objective.kind === 'thermal') {
+    const ride = thermalProgress(state, plane, dt);
+    if (ride) {
+      events.push({ type: 'thermal-ridden', gain: ride.gain });
+      events.push(completeObjective(state, ride.points,
+        `Rode the thermal +${ride.gain} m, throttle shut. The mail flies free.`));
     }
-  } else if (objective.kind === 'photo') {
-    const near = Math.hypot(plane.x - objective.x, plane.z - objective.z) < objective.radius;
-    if (actions.photo && near && plane.y < objective.maxAlt && plane.speed < 58) {
-      return completeObjective(state, events, `Plate exposed: ${objective.label}.`);
+  }
+
+  if (actions.actionPressed) {
+    if (objective.kind === 'drop') {
+      if (state.cratesLeft > 0 && !plane.onGround) {
+        state.cratesLeft -= 1;
+        state.crates.push(releaseCrate(plane));
+        events.push({ type: 'crate-released', left: state.cratesLeft });
+        state.banner = 'Crate away — watch the drift.';
+        state.bannerUntil = state.elapsed + 3;
+      } else {
+        state.banner = state.cratesLeft <= 0 ? 'No crates left in the hold.' : 'You are on the ground.';
+        state.bannerUntil = state.elapsed + 3;
+      }
+    } else if (objective.kind === 'photo') {
+      const shot = photoFraming(state, plane);
+      if (shot && shot.ok) {
+        state.photosTaken += 1;
+        events.push({ type: 'photo-taken', points: shot.points });
+        events.push(completeObjective(state, shot.points,
+          `Survey photo framed at ${shot.dist} m, ${shot.heightAbove} m over the subject.`));
+      } else if (shot) {
+        state.banner = `Shutter held: ${shot.reason}.`;
+        state.bannerUntil = state.elapsed + 3;
+        events.push({ type: 'photo-refused', reason: shot.reason });
+      }
     }
-    if (actions.photo && near && plane.y >= objective.maxAlt) {
-      state.message = 'Too high — the crater is a coin from here. Descend and retry.';
-      state.messageUntil = state.elapsed + 3.5;
-    }
-  } else if (objective.kind === 'drop') {
-    for (const crate of state.crates) {
-      if (crate.landed && !crate.counted) {
-        crate.counted = true;
-        const off = Math.hypot(crate.x - objective.x, crate.z - objective.z);
-        if (!crate.splash && off < objective.radius) {
-          const bonus = Math.round(120 * (1 - off / objective.radius));
-          state.score += bonus;
-          return completeObjective(state, events,
-            `Crate down ${Math.round(off)} m from the lamps. +${bonus} accuracy.`);
-        }
-        state.message = crate.splash
-          ? 'Splash. The village fishes that one out — drop earlier, into the wind.'
-          : `Crate landed ${Math.round(off)} m wide. Circle back and lead it less.`;
-        state.messageUntil = state.elapsed + 4.5;
-        if (state.cratesLeft <= 0) {
-          state.failed = true;
-          state.failReason = 'No crates left in the pod. The mail waits for tomorrow.';
-          events.push({ type: 'failed', reason: state.failReason });
+  }
+
+  // Crates in flight resolve against the current drop objective.
+  for (const crate of state.crates) {
+    if (crate.landed || crate.resolved) continue;
+    stepCrate(crate, dt, env);
+    if (crate.landed) {
+      crate.resolved = true;
+      const target = currentObjective(state);
+      if (target && target.kind === 'drop') {
+        const quality = dropQuality(target, crate);
+        if (quality.hit) {
+          events.push({ type: 'crate-landed', hit: true, dist: quality.dist });
+          events.push(completeObjective(state, quality.points,
+            `Crate in the lamp circle, ${quality.dist} m from the mark.`));
+        } else {
+          events.push({ type: 'crate-landed', hit: false, dist: quality.dist });
+          state.banner = `Crate down ${quality.dist} m off the lamps.${state.cratesLeft > 0 ? ' One more in the hold.' : ''}`;
+          state.bannerUntil = state.elapsed + 4;
+          if (state.cratesLeft <= 0) {
+            state.failed = true;
+            state.failReason = 'Out of crates with mail still aboard.';
+          }
         }
       }
     }
-  } else if (objective.kind === 'land') {
-    const runway = isOnRunway(plane.x, plane.z, 4);
-    if (plane.onGround && plane.speed < 3 && runway && runway.id === objective.runway) {
-      state.landedRunway = runway;
-      const centre = Math.hypot(plane.x - runway.x, plane.z - runway.z);
-      const bonus = Math.max(0, Math.round(160 - centre * 0.35));
-      state.score += bonus;
-      return completeObjective(state, events,
-        `Down and stopped on ${runway.name}, ${Math.round(centre)} m from the windsock. +${bonus}.`);
-    }
-    if (plane.onGround && plane.speed < 3 && runway && runway.id !== objective.runway) {
-      state.message = `That is ${runway.name}. The medicine is wanted at ${objective.label.replace('Land · ', '')}.`;
-      state.messageUntil = state.elapsed + 4;
-    }
   }
+
   return events;
 }
 
-export function sortieResult(campaign, state, plane) {
-  const sortie = state.sortie;
-  const timeBonus = Math.max(0, Math.round((sortie.parSeconds - state.elapsed) * 2));
-  const fuelBonus = Math.round(plane.fuel * 1.2);
-  const hullBonus = Math.round(Math.max(0, plane.hull) * 0.8);
-  const score = state.score + timeBonus + fuelBonus + hullBonus;
-  const maxish = sortie.objectives.length * 320 + 420;
-  const stars = score > maxish * 0.72 ? 3 : score > maxish * 0.48 ? 2 : 1;
-  const credits = sortie.reward + stars * 40 + Math.round(timeBonus / 4);
-  return { score, timeBonus, fuelBonus, hullBonus, stars, credits };
+// Landing objectives resolve from physics touchdown events.
+export function handleTouchdown(state, event) {
+  const objective = currentObjective(state);
+  if (!objective || objective.kind !== 'land') return null;
+  if (event.runwayId !== objective.runwayId) {
+    state.banner = `Down at ${runwayById(event.runwayId).name} — the mail wants ${objective.name}. Take off again.`;
+    state.bannerUntil = state.elapsed + 5;
+    return { type: 'wrong-strip' };
+  }
+  const gradePoints = { GREASED: 420, FIRM: 320, HARD: 200 }[event.grade] || 200;
+  const centreBonus = Math.max(0, 120 - Math.round(event.centreOffset / 2));
+  state.lastGrade = event.grade;
+  return completeObjective(state, gradePoints + centreBonus,
+    `${event.grade} at ${objective.name} — sink ${event.sinkRate.toFixed(1)} m/s, ${Math.round(event.centreOffset)} m from the windsock.`);
 }
 
-export function applyResult(campaign, result) {
-  const i = campaign.sortieIndex;
-  campaign.stars[i] = Math.max(campaign.stars[i], result.stars);
+export function failSortie(state, reason) {
+  if (state.finished || state.failed) return;
+  state.failed = true;
+  state.failReason = reason;
+  state.banner = reason;
+  state.bannerUntil = state.elapsed + 8;
+}
+
+// Stars: finishing earns one; par time and a clean hull earn the rest.
+export function sortieResult(state, plane) {
+  const sortie = state.sortie;
+  const timeBonus = Math.max(0, Math.round((sortie.parSeconds - state.elapsed) * 2));
+  const hullBonus = Math.round(Math.max(0, plane.hull));
+  const total = state.score + (state.finished ? timeBonus + hullBonus : 0);
+  let stars = 0;
+  if (state.finished) {
+    stars = 1;
+    if (state.elapsed <= sortie.parSeconds * 1.25) stars += 1;
+    if (plane.hull >= 70 && state.elapsed <= sortie.parSeconds) stars += 1;
+  }
+  const credits = state.finished ? sortie.reward + stars * 60 : Math.round(state.score / 8);
+  return { total, timeBonus, hullBonus, stars, credits, finished: state.finished };
+}
+
+export function applyResult(campaign, state, result) {
+  campaign.totalScore += result.total;
   campaign.credits += result.credits;
-  campaign.totalScore += result.score;
-  campaign.sortieIndex += 1;
-  if (campaign.sortieIndex >= SORTIES.length) {
-    campaign.finished = true;
-    campaign.sortieIndex = SORTIES.length - 1;
+  if (result.finished) {
+    const previous = campaign.stars[state.sortie.id] || 0;
+    campaign.stars[state.sortie.id] = Math.max(previous, result.stars);
+    campaign.unlocked = Math.max(campaign.unlocked, Math.min(SORTIES.length, state.sortie.id + 1));
   }
   return campaign;
 }
 
-export function buyUpgrade(campaign, id) {
-  const upgrade = UPGRADES.find((u) => u.id === id);
-  const level = campaign.levels[id] || 0;
-  if (!upgrade || level >= upgrade.max) return { ok: false, reason: 'maxed' };
-  const cost = upgrade.cost[level];
-  if (campaign.credits < cost) return { ok: false, reason: 'credits', cost };
-  campaign.credits -= cost;
-  campaign.levels[id] = level + 1;
-  return { ok: true, cost, level: level + 1 };
-}
-
-export function objectiveHint(state, plane) {
-  const objective = currentObjective(state);
-  if (!objective) return 'Sortie complete';
-  const dx = objective.x - plane.x;
-  const dz = objective.z - plane.z;
-  const dist = Math.round(Math.hypot(dx, dz));
-  const bearing = Math.round(((Math.atan2(dx, dz) * 180) / Math.PI + 360) % 360);
-  const verb = { ring: 'Fly through', drop: 'Drop over', photo: 'Photograph', land: 'Land at' }[objective.kind];
-  return `${verb}: ${objective.label} · ${dist} m · bearing ${String(bearing).padStart(3, '0')}°`;
-}
-
-export function runwayById(id) {
-  return RUNWAYS.find((r) => r.id === id) || null;
-}
+export const groundBelow = (plane) => Math.max(0, Math.round(plane.y - terrainHeight(plane.x, plane.z)));

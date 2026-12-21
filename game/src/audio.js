@@ -1,157 +1,162 @@
-// WebAudio soundscape, all synthesised: a puttering engine whose pitch
-// follows the throttle, wind over the wings, lantern chimes for rings,
-// a soft thump for crates and landings, and a low warning for stall.
-// Nothing loads; the first key or click wakes the context.
-export class LanternAudio {
-  constructor() {
-    this.ctx = null;
-    this.muted = false;
-    this.engineOsc = null;
-    this.engineGain = null;
-    this.windGain = null;
-  }
+// Synthesised sound, no audio files: a puttering engine that follows
+// the throttle, wind that follows the airspeed, lantern bells for
+// rings, a variometer that beeps faster in lift, a crate thump, a
+// camera shutter and a stall horn.
 
-  wake() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
-      return;
+export function createAudio() {
+  let ctx = null;
+  let engineOsc = null;
+  let engineGain = null;
+  let windSource = null;
+  let windGain = null;
+  let windFilter = null;
+  let muted = false;
+  let varioTimer = 0;
+
+  function ensureContext() {
+    if (ctx) {
+      if (ctx.state === 'suspended') ctx.resume();
+      return true;
     }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    this.ctx = new AC();
-    const ctx = this.ctx;
-    this.master = ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.9;
-    this.master.connect(ctx.destination);
+    const AudioCtor = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+    if (!AudioCtor) return false;
+    ctx = new AudioCtor();
 
-    // Engine: two detuned saws through a lowpass, putter from an LFO.
-    this.engineOsc = ctx.createOscillator();
-    this.engineOsc.type = 'sawtooth';
-    const sub = ctx.createOscillator();
-    sub.type = 'square';
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 420;
-    this.engineGain = ctx.createGain();
-    this.engineGain.gain.value = 0;
-    const putter = ctx.createOscillator();
-    putter.frequency.value = 11;
-    const putterGain = ctx.createGain();
-    putterGain.gain.value = 0.35;
-    putter.connect(putterGain);
-    putterGain.connect(this.engineGain.gain);
-    this.engineOsc.connect(filter);
-    sub.connect(filter);
-    filter.connect(this.engineGain);
-    this.engineGain.connect(this.master);
-    this.engineOsc.start();
-    sub.start();
-    putter.start();
-    this.engineSub = sub;
-    this.engineFilter = filter;
+    engineOsc = ctx.createOscillator();
+    engineOsc.type = 'sawtooth';
+    engineOsc.frequency.value = 55;
+    const engineFilter = ctx.createBiquadFilter();
+    engineFilter.type = 'lowpass';
+    engineFilter.frequency.value = 420;
+    engineGain = ctx.createGain();
+    engineGain.gain.value = 0;
+    engineOsc.connect(engineFilter).connect(engineGain).connect(ctx.destination);
+    engineOsc.start();
 
-    // Wind: looped noise through a bandpass that opens with speed.
-    const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const noiseLength = ctx.sampleRate * 2;
+    const noiseBuffer = ctx.createBuffer(1, noiseLength, ctx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
     let last = 0;
-    for (let i = 0; i < data.length; i++) {
+    for (let i = 0; i < noiseLength; i++) {
       const white = Math.random() * 2 - 1;
-      last = last * 0.72 + white * 0.28;
-      data[i] = last * 1.6;
+      last = (last + 0.03 * white) / 1.03; // brownish wind
+      data[i] = last * 3.2;
     }
-    const noise = ctx.createBufferSource();
-    noise.buffer = noiseBuffer;
-    noise.loop = true;
-    this.windFilter = ctx.createBiquadFilter();
-    this.windFilter.type = 'bandpass';
-    this.windFilter.frequency.value = 600;
-    this.windFilter.Q.value = 0.7;
-    this.windGain = ctx.createGain();
-    this.windGain.gain.value = 0;
-    noise.connect(this.windFilter);
-    this.windFilter.connect(this.windGain);
-    this.windGain.connect(this.master);
-    noise.start();
+    windSource = ctx.createBufferSource();
+    windSource.buffer = noiseBuffer;
+    windSource.loop = true;
+    windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 500;
+    windFilter.Q.value = 0.6;
+    windGain = ctx.createGain();
+    windGain.gain.value = 0;
+    windSource.connect(windFilter).connect(windGain).connect(ctx.destination);
+    windSource.start();
+    return true;
   }
 
-  setMuted(muted) {
-    this.muted = muted;
-    if (this.master) this.master.gain.value = muted ? 0 : 0.9;
-  }
-
-  update(plane, flying) {
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    const rpm = flying ? 0.25 + plane.throttle * 0.75 : 0;
-    this.engineOsc.frequency.setTargetAtTime(52 + rpm * 96, t, 0.08);
-    this.engineSub.frequency.setTargetAtTime(26 + rpm * 48, t, 0.08);
-    this.engineFilter.frequency.setTargetAtTime(320 + rpm * 760, t, 0.1);
-    this.engineGain.gain.setTargetAtTime(flying ? 0.028 + plane.throttle * 0.05 : 0, t, 0.12);
-    this.windGain.gain.setTargetAtTime(flying ? Math.min(0.16, plane.speed / 520) : 0, t, 0.15);
-    this.windFilter.frequency.setTargetAtTime(420 + plane.speed * 11, t, 0.15);
-  }
-
-  tone(freq, dur, type = 'sine', gain = 0.14, when = 0, slideTo = null) {
-    if (!this.ctx) return;
-    const ctx = this.ctx;
+  function tone(freq, duration, type = 'sine', volume = 0.16, slideTo = null, delay = 0) {
+    if (!ensureContext() || muted) return;
+    const start = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
-    const env = ctx.createGain();
-    const start = ctx.currentTime + when;
+    const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, start);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + dur);
-    env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(gain, start + 0.015);
-    env.gain.exponentialRampToValueAtTime(0.0008, start + dur);
-    osc.connect(env);
-    env.connect(this.master);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + duration);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain).connect(ctx.destination);
     osc.start(start);
-    osc.stop(start + dur + 0.05);
+    osc.stop(start + duration + 0.05);
   }
 
-  ringChime() {
-    // A small lantern-bell arpeggio, brighter each ring of a sortie.
-    [880, 1174.7, 1568].forEach((f, i) => this.tone(f, 0.55, 'sine', 0.12, i * 0.09));
-    this.tone(2637, 0.3, 'triangle', 0.05, 0.27);
+  function noiseBurst(duration, volume, filterFreq) {
+    if (!ensureContext() || muted) return;
+    const length = Math.floor(ctx.sampleRate * duration);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = filterFreq;
+    const gain = ctx.createGain();
+    gain.gain.value = volume;
+    source.connect(filter).connect(gain).connect(ctx.destination);
+    source.start();
   }
 
-  crateThump() {
-    this.tone(96, 0.28, 'sine', 0.22, 0, 48);
-    this.tone(660, 0.4, 'sine', 0.08, 0.12);
-  }
-
-  cameraClick() {
-    this.tone(1900, 0.06, 'square', 0.05);
-    this.tone(1200, 0.09, 'square', 0.05, 0.09);
-    this.ringChime();
-  }
-
-  landingRoll() {
-    this.tone(70, 0.5, 'sine', 0.2, 0, 42);
-    [523.3, 659.3, 784].forEach((f, i) => this.tone(f, 0.6, 'triangle', 0.1, 0.15 + i * 0.12));
-  }
-
-  hardImpact() {
-    this.tone(58, 0.65, 'sawtooth', 0.2, 0, 30);
-    this.tone(140, 0.4, 'square', 0.1, 0.03, 60);
-  }
-
-  stallWarn() {
-    this.tone(392, 0.16, 'square', 0.045);
-  }
-
-  buyClink() {
-    this.tone(1318.5, 0.24, 'triangle', 0.1);
-    this.tone(1975.5, 0.34, 'triangle', 0.08, 0.08);
-  }
-
-  denied() {
-    this.tone(220, 0.18, 'square', 0.06);
-    this.tone(185, 0.24, 'square', 0.06, 0.14);
-  }
-
-  sortieFanfare() {
-    [523.3, 659.3, 784, 1046.5].forEach((f, i) => this.tone(f, 0.85, 'triangle', 0.12, i * 0.16));
-    this.tone(1568, 1.1, 'sine', 0.08, 0.66);
-  }
+  return {
+    unlock() { ensureContext(); },
+    get muted() { return muted; },
+    toggleMute() {
+      muted = !muted;
+      if (engineGain) engineGain.gain.value = 0;
+      if (windGain) windGain.gain.value = 0;
+      return muted;
+    },
+    // Continuous engine + wind + variometer, called every frame.
+    updateFlight(plane, flying, dt = 0.016) {
+      if (!ctx || muted) return;
+      const now = ctx.currentTime;
+      const engineLevel = flying ? 0.015 + plane.throttle * 0.05 : 0;
+      engineGain.gain.setTargetAtTime(engineLevel, now, 0.12);
+      engineOsc.frequency.setTargetAtTime(48 + plane.throttle * 74 + Math.sin(now * 31) * 2.5, now, 0.06);
+      const windLevel = flying ? Math.min(0.14, plane.speed * 0.0016) : 0;
+      windGain.gain.setTargetAtTime(windLevel, now, 0.2);
+      windFilter.frequency.setTargetAtTime(320 + plane.speed * 9, now, 0.2);
+      // Variometer: in real lift, beeps climb in pitch and rate —
+      // the glider pilot's ears, borrowed for the mail run.
+      if (flying && !plane.onGround && (plane.thermalLift || 0) > 1.8) {
+        varioTimer -= dt;
+        if (varioTimer <= 0) {
+          const lift = plane.thermalLift;
+          tone(720 + lift * 90, 0.09, 'sine', 0.045);
+          varioTimer = Math.max(0.16, 0.62 - lift * 0.055);
+        }
+      }
+    },
+    ringBell(centred = false) {
+      tone(centred ? 1568 : 1318, 0.55, 'sine', 0.18);
+      tone(centred ? 2093 : 1760, 0.7, 'sine', 0.1, null, 0.07);
+      if (centred) tone(2637, 0.8, 'sine', 0.07, null, 0.14);
+    },
+    thermalChime() {
+      tone(1046, 0.4, 'sine', 0.1);
+      tone(1318, 0.5, 'sine', 0.09, null, 0.1);
+      tone(1568, 0.65, 'sine', 0.08, null, 0.2);
+    },
+    crateRelease() { tone(660, 0.35, 'triangle', 0.08, 220); },
+    crateThump(hit) {
+      noiseBurst(0.22, hit ? 0.32 : 0.2, 300);
+      if (hit) { tone(880, 0.4, 'sine', 0.12); tone(1174, 0.5, 'sine', 0.09, null, 0.08); }
+    },
+    shutter() {
+      noiseBurst(0.05, 0.25, 4200);
+      setTimeout(() => noiseBurst(0.07, 0.2, 3200), 90);
+      tone(1046, 0.35, 'sine', 0.08, null, 0.16);
+    },
+    refused() { tone(220, 0.22, 'square', 0.05, 185); },
+    flaps() { noiseBurst(0.3, 0.1, 900); },
+    trimClick() { tone(880, 0.06, 'triangle', 0.05); },
+    touchdown(grade) {
+      noiseBurst(grade === 'GREASED' ? 0.25 : 0.45, grade === 'GREASED' ? 0.14 : 0.3, 500);
+      if (grade === 'GREASED') { tone(784, 0.5, 'sine', 0.1); tone(1046, 0.6, 'sine', 0.09, null, 0.1); }
+    },
+    crash() {
+      noiseBurst(0.9, 0.45, 260);
+      tone(110, 0.9, 'sawtooth', 0.16, 42);
+    },
+    stallHorn() { tone(494, 0.16, 'square', 0.045); },
+    upgradeClink() {
+      tone(1568, 0.3, 'triangle', 0.12);
+      tone(2093, 0.42, 'triangle', 0.1, null, 0.06);
+    },
+    sortieFanfare() {
+      [523, 659, 784, 1046].forEach((freq, i) => tone(freq, 0.55, 'triangle', 0.13, null, i * 0.13));
+    },
+  };
 }

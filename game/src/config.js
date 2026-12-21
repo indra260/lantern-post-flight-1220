@@ -1,173 +1,254 @@
-// Lantern Post: Volcano Mail Run — world data, sorties and upgrades.
-// One fictional volcanic archipelago at dusk. Units: metres, seconds,
-// knots on the dials. Heading 0 is north (+z), clockwise, as pilots read it.
+// Lantern Post: Volcano Mail Run — campaign data for the archipelago.
+// Nine sorties over six islands. Every number the title and README
+// claim is counted from these tables and asserted by the smoke test,
+// so the enumeration can never drift away from the game itself.
 
-export const WORLD = {
-  seaLevel: 0,
-  bound: 4600, // soft edge of the chart; the wind pushes you home past it
-  gravity: 9.81,
-  dayNames: ['late afternoon', 'golden hour', 'dusk', 'blue hour', 'lantern night', 'first light'],
-};
+export const WORLD_SEED = 1220;
+export const SEA_LEVEL = 0;
 
-export const PALETTE = {
-  ink: '#10182e',
-  indigo: '#1d2a52',
-  duskSky: '#f2a65a',
-  horizonGlow: '#ffd9a0',
-  seaDeep: '#14425e',
-  seaShallow: '#2e7d8c',
-  sand: '#e8c98a',
-  terraceLight: '#7fb069',
-  terraceDark: '#4e7a4a',
-  jungle: '#2f5d3a',
-  rock: '#6b5d54',
-  ash: '#8d857e',
-  lava: '#ff7b3f',
-  lantern: '#ffb84d',
-  cream: '#fff3d6',
-  signalRed: '#e4572e',
-  brass: '#c9973f',
-};
-
-// Six islands, each with its own silhouette: home strip, two volcanoes,
-// a terraced farming island, a lighthouse rock and the far ferry strip.
+// x grows east, z grows north, y is altitude in metres.
+// Heading 0 flies north (+z); headings increase clockwise, compass-style.
 export const ISLANDS = [
-  { name: 'Emberwick Home', x: 0, z: 0, radius: 1050, peak: 150, volcano: 0, village: 'Emberwick', hue: 0 },
-  { name: 'Mount Sora', x: 2100, z: 1700, radius: 1250, peak: 640, volcano: 1, village: 'Sora Steps', hue: 1 },
-  { name: 'Terrace Isle', x: -1900, z: 1500, radius: 1100, peak: 300, volcano: 0, village: 'Paddy Lane', hue: 2 },
-  { name: 'Lantern Rock', x: 1500, z: -1500, radius: 620, peak: 210, volcano: 0, village: 'Beacon Row', hue: 3 },
-  { name: 'Mount Kala', x: -2300, z: -1300, radius: 1350, peak: 720, volcano: 1, village: 'Ashfall', hue: 4 },
-  { name: 'Far Ferry Isle', x: 300, z: 3300, radius: 1000, peak: 240, volcano: 0, village: 'North Ferry', hue: 5 },
+  { id: 'emberwick', name: 'Emberwick', x: 0, z: 0, radius: 1550, peak: 215, tint: 0.0 },
+  { id: 'terrace', name: 'Terrace Isle', x: -2150, z: 1500, radius: 1250, peak: 275, tint: 0.35 },
+  { id: 'farferry', name: 'Far Ferry', x: -950, z: 3050, radius: 1080, peak: 195, tint: 0.6 },
+  { id: 'sora', name: 'Mt Sora', x: 2150, z: 1750, radius: 1450, peak: 640, volcano: true, tint: 0.15 },
+  { id: 'kala', name: 'Mt Kala', x: -2350, z: -1450, radius: 1400, peak: 705, volcano: true, tint: 0.5 },
+  { id: 'lantern', name: 'Lantern Rock', x: 1950, z: -1650, radius: 980, peak: 250, tint: 0.8 },
 ];
 
-// Grass strips. heading is the runway direction in radians (0 = north).
+export const VOLCANOES = ISLANDS.filter((island) => island.volcano);
+
+// Grass strips. Heading is the landing direction: you touch down
+// flying along it, short of the centre, graded against the windsock.
 export const RUNWAYS = [
-  { id: 'home', name: 'Emberwick Strip 36', x: 0, z: 120, heading: 0, length: 620, width: 64, elevation: 26 },
-  { id: 'terrace', name: 'Paddy Lane Strip 09', x: -1900, z: 1320, heading: Math.PI / 2, length: 540, width: 56, elevation: 34 },
-  { id: 'ferry', name: 'North Ferry Strip 18', x: 300, z: 3180, heading: Math.PI, length: 580, width: 60, elevation: 30 },
-  { id: 'beacon', name: 'Beacon Row Strip 27', x: 1500, z: -1620, heading: -Math.PI / 2, length: 460, width: 52, elevation: 40 },
+  { id: 'emberwick', name: 'Emberwick Strip 36', short: 'Emberwick 36', x: -180, z: -320, heading: 0.0, length: 520, width: 46, elevation: 36 },
+  { id: 'terrace', name: 'Terrace Strip 04', short: 'Terrace 04', x: -2180, z: 1080, heading: 0.42, length: 470, width: 42, elevation: 62 },
+  { id: 'farferry', name: 'Far Ferry Strip 33', short: 'Far Ferry 33', x: -980, z: 2680, heading: -0.32, length: 450, width: 42, elevation: 40 },
+  { id: 'beacon', name: 'Beacon Row Strip 09', short: 'Beacon 09', x: 1720, z: -1320, heading: 0.92, length: 440, width: 40, elevation: 54 },
 ];
 
-export const LIGHTHOUSE = { x: 1680, z: -1280, height: 120 };
-
-// Villages sit on the shore terraces; each house is placed by the seeded
-// scatter in world.js, these anchors only say where the lamps cluster.
 export const VILLAGES = [
-  { name: 'Emberwick', x: 260, z: -260, houses: 26 },
-  { name: 'Sora Steps', x: 1560, z: 1180, houses: 20 },
-  { name: 'Paddy Lane', x: -1620, z: 1780, houses: 22 },
-  { name: 'Beacon Row', x: 1330, z: -1330, houses: 14 },
-  { name: 'Ashfall', x: -1760, z: -820, houses: 18 },
-  { name: 'North Ferry', x: 620, z: 2980, houses: 20 },
+  { id: 'emberwick-town', name: 'Emberwick Town', x: 380, z: -140, houses: 26 },
+  { id: 'terrace-town', name: 'Terrace Town', x: -1980, z: 1420, houses: 20 },
+  { id: 'ferry-town', name: 'Far Ferry Town', x: -800, z: 3020, houses: 18 },
+  { id: 'beacon-row', name: 'Beacon Row', x: 1880, z: -1420, houses: 16 },
+  { id: 'ashfall', name: 'Ashfall', x: -1620, z: -980, houses: 14 },
+  { id: 'sora-foot', name: 'Sora Foot', x: 1420, z: 1180, houses: 15 },
 ];
 
-// The six sorties. Objective kinds: ring (fly through), drop (release a
-// crate over the lamp circle), photo (low pass, press Space), land (put
-// her down on the named strip). timeOfDay 0..1 drives sky and lamps.
+export const LIGHTHOUSE = { x: 2140, z: -1180, height: 64, name: 'Lantern Rock Light' };
+
+// Moored observation balloons: pretty, and solid if you clip one.
+export const BALLOONS = [
+  { x: 900, y: 330, z: 500, hue: '#e4572e' },
+  { x: -1200, y: 380, z: 2100, hue: '#f2a541' },
+  { x: 1250, y: 380, z: -1900, hue: '#d1495b' },
+  { x: -600, y: 420, z: -1900, hue: '#e4572e' },
+];
+
+// Squall cells that shove the plane and streak the windscreen.
+export const STORM_CELLS = [
+  { x: -1500, z: 2450, radius: 620, strength: 9 },
+  { x: 600, z: 2750, radius: 540, strength: 7 },
+  { x: -1750, z: -650, radius: 560, strength: 8 },
+];
+
+// Thermal columns: warm air rising off sunlit slopes and dark ash.
+// Circle inside one and the Moth climbs with the throttle shut —
+// the variometer sings, the fuel gauge rests.
+export const THERMALS = [
+  { id: 'emberwick-lift', name: 'Emberwick lift', x: 700, z: 1150, radius: 190, lift: 7.5, top: 980 },
+  { id: 'sora-shoulder', name: 'Sora shoulder lift', x: 1750, z: 2350, radius: 210, lift: 9, top: 1250 },
+  { id: 'terrace-lift', name: 'Terrace lift', x: -1850, z: 1850, radius: 180, lift: 6.5, top: 900 },
+  { id: 'kala-ash', name: 'Kala ash lift', x: -1950, z: -1050, radius: 200, lift: 8.5, top: 1180 },
+  { id: 'ferry-lift', name: 'Far Ferry lift', x: -650, z: 2650, radius: 170, lift: 6, top: 850 },
+  { id: 'beacon-lift', name: 'Beacon lift', x: 1550, z: -950, radius: 175, lift: 6.8, top: 920 },
+];
+
+// Mail boats working the channels between the islands, wakes and all.
+export const BOATS = [
+  { x: 1050, z: -350, heading: 0.7, sail: '#f3e5cf' },
+  { x: -950, z: 350, heading: 2.4, sail: '#e8b04e' },
+  { x: 450, z: 2150, heading: -0.5, sail: '#f3e5cf' },
+  { x: -1450, z: -1850, heading: 1.1, sail: '#d1495b' },
+  { x: 2450, z: 450, heading: 3.0, sail: '#f3e5cf' },
+  { x: -350, z: -2350, heading: 0.2, sail: '#7fc4e8' },
+  { x: 1250, z: 3050, heading: 2.0, sail: '#f3e5cf' },
+];
+
+// Gull flocks that wheel over the harbours at first and last light.
+export const FLOCKS = [
+  { x: 420, y: 300, z: 520, radius: 260, count: 9, phase: 0.4 },
+  { x: -1750, y: 360, z: 1250, radius: 300, count: 11, phase: 2.1 },
+  { x: 1900, y: 340, z: -1050, radius: 240, count: 8, phase: 4.0 },
+  { x: -800, y: 330, z: 2850, radius: 280, count: 10, phase: 1.2 },
+  { x: 1350, y: 520, z: 1600, radius: 320, count: 9, phase: 5.3 },
+];
+
+const ring = (name, x, y, z) => ({ kind: 'ring', name, x, y, z, radius: 62 });
+const drop = (name, x, z) => ({ kind: 'drop', name, x, z, radius: 95 });
+const photo = (name, islandId) => {
+  const island = ISLANDS.find((i) => i.id === islandId);
+  return { kind: 'photo', name, x: island.x, y: island.peak, z: island.z, radius: 780, islandId };
+};
+const land = (runwayId) => {
+  const strip = RUNWAYS.find((r) => r.id === runwayId);
+  return { kind: 'land', name: strip.name, x: strip.x, z: strip.z, runwayId, radius: strip.length / 2 };
+};
+const thermal = (thermalId) => {
+  const column = THERMALS.find((t) => t.id === thermalId);
+  return {
+    kind: 'thermal', name: `Thermal · ${column.name}`,
+    x: column.x, y: 420, z: column.z, radius: column.radius, thermalId,
+  };
+};
+
+// timeOfDay: 0 = dawn, 0.5 = midday, 0.78 = dusk, 1 = deep night.
 export const SORTIES = [
   {
-    id: 'ring-run',
-    title: 'Sortie 1 · First Rings over Emberwick',
-    brief: 'Thread 5 lantern rings north of home strip before the light goes.',
-    timeOfDay: 0.32, wind: 2.5, fuel: 100, parSeconds: 150, reward: 120,
+    id: 1, name: 'First Rings over Emberwick', timeOfDay: 0.76, wind: 2.5, windFrom: 0.5,
+    parSeconds: 150, reward: 320, startRunway: 'emberwick', airborne: true,
+    briefing: 'Five lantern rings at dusk. Mount Sora is smoking beyond the terraces — thread the rings, mind the stall.',
     objectives: [
-      { kind: 'ring', x: 0, y: 210, z: 780, radius: 62, label: 'Ring 1 · harbour mouth' },
-      { kind: 'ring', x: 260, y: 300, z: 1350, radius: 58, label: 'Ring 2 · gull climb' },
-      { kind: 'ring', x: 700, y: 420, z: 1900, radius: 56, label: 'Ring 3 · Sora shoulder' },
-      { kind: 'ring', x: 380, y: 330, z: 2450, radius: 54, label: 'Ring 4 · downwind turn' },
-      { kind: 'ring', x: -60, y: 240, z: 1900, radius: 58, label: 'Ring 5 · homeward' },
+      ring('Ring 1 · harbour mouth', 280, 185, 680),
+      ring('Ring 2 · gull climb', 680, 265, 1080),
+      ring('Ring 3 · Sora shoulder', 1180, 395, 1520),
+      ring('Ring 4 · downwind turn', 1520, 320, 880),
+      ring('Ring 5 · homeward', 620, 235, 180),
     ],
   },
   {
-    id: 'mail-drop',
-    title: 'Sortie 2 · Mail for Three Villages',
-    brief: 'Drop a crate into each lamp circle. Space releases; lead the target.',
-    timeOfDay: 0.45, wind: 4, fuel: 100, parSeconds: 210, reward: 170,
+    id: 2, name: 'Mail for Three Villages', timeOfDay: 0.22, wind: 4, windFrom: 2.4,
+    parSeconds: 240, reward: 430, startRunway: 'emberwick', airborne: false,
+    briefing: 'Crates for Emberwick and Terrace Town. A crate drifts with the wind — release early, release upwind.',
     objectives: [
-      { kind: 'drop', x: 260, y: 60, z: -260, radius: 120, label: 'Crate · Emberwick green' },
-      { kind: 'drop', x: -1620, y: 80, z: 1780, radius: 120, label: 'Crate · Paddy Lane' },
-      { kind: 'drop', x: 1560, y: 110, z: 1180, radius: 120, label: 'Crate · Sora Steps' },
+      drop('Crate · Emberwick Town lamps', 380, -140),
+      ring('Ring · terrace gate', -1250, 330, 1150),
+      drop('Crate · Terrace Town lamps', -1980, 1420),
+      ring('Ring · ferry reach', -1450, 360, 2250),
     ],
   },
   {
-    id: 'volcano-survey',
-    title: 'Sortie 3 · Volcano Survey',
-    brief: 'Photograph both craters low and slow. Space fires the camera.',
-    timeOfDay: 0.55, wind: 5.5, fuel: 100, parSeconds: 240, reward: 220,
+    id: 3, name: 'Volcano Survey', timeOfDay: 0.55, wind: 5, windFrom: 1.1,
+    parSeconds: 260, reward: 520, startRunway: 'emberwick', airborne: true,
+    briefing: 'Photograph the Sora crater low and slow, then put her down on the Terrace grass.',
     objectives: [
-      { kind: 'photo', x: 2100, y: 760, z: 1700, radius: 340, maxAlt: 980, label: 'Photo · Mount Sora crater' },
-      { kind: 'photo', x: -2300, y: 850, z: -1300, radius: 360, maxAlt: 1080, label: 'Photo · Mount Kala crater' },
-      { kind: 'ring', x: -700, y: 380, z: 200, radius: 56, label: 'Ring · ash gate home' },
+      ring('Ring · ash gate', 1050, 430, 1250),
+      photo('Photo · Sora crater', 'sora'),
+      ring('Ring · crater rim', 1650, 560, 2150),
+      land('terrace'),
     ],
   },
   {
-    id: 'storm-ferry',
-    title: 'Sortie 4 · Storm Ferry North',
-    brief: 'A squall line sits over the channel. Ferry the medicine to North Ferry and land.',
-    timeOfDay: 0.62, wind: 11, fuel: 100, parSeconds: 270, reward: 280,
+    id: 4, name: 'Storm Ferry North', timeOfDay: 0.42, wind: 9, windFrom: 3.6,
+    parSeconds: 280, reward: 610, startRunway: 'terrace', airborne: true,
+    briefing: 'Medicine for Far Ferry through the squall line. The cells shove hard — keep speed on and land into wind.',
     objectives: [
-      { kind: 'ring', x: 120, y: 340, z: 1500, radius: 60, label: 'Ring · squall gap' },
-      { kind: 'ring', x: 480, y: 300, z: 2350, radius: 58, label: 'Ring · ferry approach' },
-      { kind: 'land', runway: 'ferry', x: 300, y: 30, z: 3180, radius: 300, label: 'Land · North Ferry Strip 18' },
+      ring('Ring · squall gate', -1550, 380, 2350),
+      drop('Crate · Far Ferry lamps', -800, 3020),
+      ring('Ring · gust line', -1250, 340, 2750),
+      land('farferry'),
     ],
   },
   {
-    id: 'lantern-night',
-    title: 'Sortie 5 · Lantern Night',
-    brief: 'Night rings by lamp-light only. The lighthouse beam marks the turn.',
-    timeOfDay: 0.85, wind: 3.5, fuel: 100, parSeconds: 240, reward: 330,
+    id: 5, name: 'Lantern Night', timeOfDay: 0.98, wind: 3, windFrom: 5.2,
+    parSeconds: 250, reward: 640, startRunway: 'emberwick', airborne: true,
+    briefing: 'Fly the dark by lantern ring and lighthouse beam. Beacon Row is waiting for its crate.',
     objectives: [
-      { kind: 'ring', x: 900, y: 320, z: -700, radius: 58, label: 'Ring · dark water' },
-      { kind: 'ring', x: 1680, y: 300, z: -1280, radius: 56, label: 'Ring · lighthouse turn' },
-      { kind: 'drop', x: 1330, y: 70, z: -1330, radius: 120, label: 'Crate · Beacon Row lamps' },
-      { kind: 'ring', x: 500, y: 280, z: -500, radius: 58, label: 'Ring · homeward dark' },
+      ring('Ring · dark water', 1050, 300, -650),
+      ring('Ring · lighthouse turn', 1750, 330, -1050),
+      drop('Crate · Beacon Row lamps', 1880, -1420),
+      ring('Ring · homeward dark', 700, 320, -500),
     ],
   },
   {
-    id: 'dawn-landing',
-    title: 'Sortie 6 · Dawn Precision',
-    brief: 'First light, thin fuel, one exact landing back on Emberwick 36.',
-    timeOfDay: 0.97, wind: 6, fuel: 62, parSeconds: 210, reward: 420,
+    id: 6, name: 'Dawn Precision', timeOfDay: 0.06, wind: 6, windFrom: 4.4,
+    parSeconds: 190, reward: 580, startRunway: 'beacon', airborne: true,
+    briefing: 'Two gates and a short grass strip at first light. Flaps down, crosswind honest, grease it.',
     objectives: [
-      { kind: 'ring', x: -500, y: 360, z: 900, radius: 54, label: 'Ring · dawn gate' },
-      { kind: 'ring', x: 0, y: 220, z: -650, radius: 52, label: 'Ring · final approach' },
-      { kind: 'land', runway: 'home', x: 0, y: 26, z: 120, radius: 320, label: 'Land · Emberwick Strip 36' },
+      ring('Ring · dawn gate', 800, 320, -350),
+      ring('Ring · final approach', -60, 210, -880),
+      land('emberwick'),
+    ],
+  },
+  {
+    id: 7, name: 'Ashfall Rescue', timeOfDay: 0.68, wind: 7, windFrom: 2.9,
+    parSeconds: 270, reward: 720, startRunway: 'emberwick', airborne: true,
+    briefing: 'Mount Kala is smoking harder. Drop supplies into Ashfall and photograph the crater before the ash closes in.',
+    objectives: [
+      ring('Ring · ashfall climb', -950, 420, -750),
+      drop('Crate · Ashfall lamps', -1620, -980),
+      photo('Photo · Kala crater', 'kala'),
+    ],
+  },
+  {
+    id: 8, name: 'Lantern Festival Finale', timeOfDay: 0.9, wind: 3.5, windFrom: 0.9,
+    parSeconds: 240, reward: 850, startRunway: 'emberwick', airborne: true,
+    briefing: 'The festival circuit: two rings over the lit villages, a portrait of the lighthouse, and a landing at Beacon Row.',
+    objectives: [
+      ring('Ring · festival gate', 650, 330, 350),
+      ring('Ring · lighthouse waltz', 1820, 360, -980),
+      { kind: 'photo', name: 'Photo · Lantern Rock Light', x: LIGHTHOUSE.x, y: 150, z: LIGHTHOUSE.z, radius: 700, islandId: 'lantern' },
+      land('beacon'),
+    ],
+  },
+  {
+    id: 9, name: 'First Light Thermal Post', timeOfDay: 0.14, wind: 3, windFrom: 1.8,
+    parSeconds: 300, reward: 900, startRunway: 'emberwick', airborne: true,
+    briefing: 'Dawn mail on rising air: ride two thermals throttle-shut, thread the high post, and glide her home to Emberwick grass.',
+    objectives: [
+      ring('Ring · harbour thermal gate', 350, 280, 750),
+      thermal('emberwick-lift'),
+      ring('Ring · Sora high post', 1400, 560, 1900),
+      thermal('sora-shoulder'),
+      land('emberwick'),
     ],
   },
 ];
 
-// Hangar upgrades, bought with sortie credits between flights. Each has
-// three levels; the effect text is what physics.js actually applies.
 export const UPGRADES = [
-  { id: 'engine', name: 'Brassheart Engine', icon: 'ENG', max: 3, cost: [140, 260, 420],
-    blurb: '+12% thrust and top speed per level' },
-  { id: 'wings', name: 'Long Lantern Wings', icon: 'WNG', max: 3, cost: [120, 230, 380],
-    blurb: 'Lower stall speed, gentler turns per level' },
-  { id: 'tank', name: 'Copper Saddle Tank', icon: 'TNK', max: 3, cost: [110, 210, 340],
-    blurb: '+30% fuel burn time per level' },
-  { id: 'hull', name: 'Riveted Ash Hull', icon: 'HUL', max: 3, cost: [130, 240, 390],
-    blurb: '+35 hull and softer hard landings per level' },
-  { id: 'rudder', name: 'Storm Rudder', icon: 'RDR', max: 3, cost: [100, 200, 330],
-    blurb: 'Cuts gust shove and drift per level' },
+  { id: 'engine', name: 'Brassheart Engine', blurb: '+12% thrust and top speed per level', baseCost: 420 },
+  { id: 'wings', name: 'Long Lantern Wings', blurb: 'Lower stall speed, gentler turns per level', baseCost: 230 },
+  { id: 'tank', name: 'Copper Saddle Tank', blurb: '+30% fuel endurance per level', baseCost: 340 },
+  { id: 'hull', name: 'Riveted Ash Hull', blurb: '+35 hull and softer hard landings per level', baseCost: 240 },
+  { id: 'rudder', name: 'Storm Rudder', blurb: 'Cuts gust shove and drift per level', baseCost: 200 },
 ];
+export const MAX_UPGRADE_LEVEL = 3;
+export const upgradeCost = (upgrade, level) => Math.round(upgrade.baseCost * (1 + level * 0.85));
 
-export const PLANE = {
-  name: 'LP-3 “Moth”',
-  maxSpeed: 72, // m/s at full throttle, before upgrades
-  stallSpeed: 21,
-  cruiseThrottle: 0.62,
-  turnRate: 0.62, // rad/s at full bank
-  pitchRate: 0.55,
-  climbRate: 13,
-};
+export function campaignTotals() {
+  const kinds = { ring: 0, drop: 0, photo: 0, land: 0, thermal: 0 };
+  let objectives = 0;
+  for (const sortie of SORTIES) {
+    objectives += sortie.objectives.length;
+    for (const objective of sortie.objectives) kinds[objective.kind] += 1;
+  }
+  return {
+    sorties: SORTIES.length,
+    objectives,
+    kinds,
+    islands: ISLANDS.length,
+    volcanoes: VOLCANOES.length,
+    strips: RUNWAYS.length,
+    villages: VILLAGES.length,
+    upgrades: UPGRADES.length,
+    thermals: THERMALS.length,
+    boats: BOATS.length,
+    flocks: FLOCKS.length,
+  };
+}
 
-export const CONTROLS = [
-  ['← → or A D', 'bank and turn'],
-  ['↑ ↓ or W S', 'climb / descend'],
-  ['Shift / Ctrl', 'throttle up / down'],
-  ['Space', 'drop crate · take photo'],
-  ['F', 'flaps / air brake'],
-  ['C', 'chase ⇄ cockpit camera'],
-  ['Mouse drag', 'steer (optional)'],
-  ['P · M · R', 'pause · mute · restart sortie'],
+export const runwayById = (id) => RUNWAYS.find((r) => r.id === id);
+export const islandById = (id) => ISLANDS.find((i) => i.id === id);
+export const thermalById = (id) => THERMALS.find((t) => t.id === id);
+
+// Sky palettes keyed by time of day; render.js blends between stops.
+export const SKY_STOPS = [
+  { at: 0.0, top: '#2e4a7a', mid: '#e8906f', low: '#f7c489', sun: '#ffd9a0', haze: 'rgba(247,196,137,', light: 0.82 },
+  { at: 0.25, top: '#3d7ac2', mid: '#8fc3e8', low: '#dceef7', sun: '#fff3d6', haze: 'rgba(220,238,247,', light: 1.0 },
+  { at: 0.55, top: '#3570b8', mid: '#7fb6e4', low: '#d8ecf6', sun: '#fff6de', haze: 'rgba(216,236,246,', light: 1.0 },
+  { at: 0.76, top: '#3b3f6e', mid: '#c96f4a', low: '#f2a65a', sun: '#ffb347', haze: 'rgba(242,166,90,', light: 0.78 },
+  { at: 0.9, top: '#141c3a', mid: '#2c3560', low: '#57406b', sun: '#e8ecf7', haze: 'rgba(44,53,96,', light: 0.5 },
+  { at: 1.0, top: '#0a1028', mid: '#1b2447', low: '#33294f', sun: '#e8ecf7', haze: 'rgba(27,36,71,', light: 0.44 },
 ];
